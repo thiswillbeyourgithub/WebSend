@@ -57,6 +57,40 @@ export function parIsFurniture(par) {
   return !!par && (par.type === 'pagenum' || par.type === 'header' || par.type === 'footer' || par.type === 'linenum');
 }
 
+/**
+ * Whether a paragraph's list marker is already part of its text.
+ * PDF and OCR paragraphs carry the enumerator as words on the page, while Markdown and Word imports keep it as metadata only.
+ * @param {OcrPar} par
+ * @returns {boolean}
+ */
+export function parMarkerInText(par) {
+  const word = par.lines[0] && par.lines[0].words[0];
+  return !!word && word.text.startsWith(/** @type {string} */ (par.marker));
+}
+
+/**
+ * Whether a word looks like the marker a note paragraph opens with.
+ * @param {OcrWord} word
+ * @param {?OcrPar} par
+ * @returns {boolean}
+ */
+export function isNoteLeader(word, par) {
+  const text = word.text.trim();
+  // Unless it equals `par.marker`, a number is a leader only as a superscript, since a note's own text can open with a number.
+  return (word.style.sup && /^[\d*†‡]{1,3}[.)\]]?$/.test(text)) || /^[*†‡]{1,3}[.)\]]?$/.test(text) || (!!par && !!par.marker && text === par.marker);
+}
+
+/**
+ * Splits a footnote reference word into the text before its marker, the marker, and the punctuation after it.
+ * @param {OcrWord} word
+ * @returns {{head: string, label: string, tail: string}}
+ */
+export function splitNoteReference(word) {
+  const text = word.text.trim();
+  const m = /^(.*?)([*†‡]{1,3}|\d{1,3})([.)\]]*)$/.exec(text);
+  return m ? { head: m[1], label: m[2], tail: m[3] } : { head: '', label: text, tail: '' };
+}
+
 export function ParDebugInfo() {
   /** @type {?string} */
   this.raw = null;
@@ -178,6 +212,19 @@ export function WordDebugInfo() {
 }
 
 /**
+ * One reading of a word by one source.
+ * @typedef {Object} Reading
+ * @property {string} source - The name of the engine or layer that read the word.
+ * @property {string} text - The text the source read.
+ * @property {number} conf - The source's own confidence in this reading, 0 to 100.
+ * @property {number} [rank] - The source's own order when it offers several readings: 1 is what it output, 2 its next choice, and so on.
+ *   Absent means 1.
+ * @property {number} [span] - The number of consecutive words, starting at this one, that the reading covers.
+ *   Absent means 1.
+ * @property {string} [msg] - A free-form note from the source.
+ */
+
+/**
  * @param {OcrLine} line
  * @param {string} id
  * @param {string} text
@@ -187,12 +234,11 @@ export function OcrWord(line, id, text, bbox) {
   /** @type {string} */
   this.text = text;
   /**
-   * Other readings of the word. Usually `undefined`. Usage varies by OCR model.
-   * `span` is the number of consecutive words, starting at this one, that the reading replaces.
-   * `source` and `msg` are optional fields that may be used to communicate the source and arbitrary data.
-   * @type {Array<{source?: string, text: string, conf: number, span: number, msg?: string}>|undefined}
+   * The sources' readings of this word where they differ, the one equal to `text` first.
+   * A consensus layer records every word's readings, agreed or not.
+   * @type {Array<Reading>|undefined}
    */
-  this.alt = undefined;
+  this.readings = undefined;
   /** @type {Style} */
   this.style = {
     font: null,
@@ -217,9 +263,9 @@ export function OcrWord(line, id, text, bbox) {
   this.conf = 0;
   /** @type {bbox} */
   this.bbox = bbox;
-  /** @type {boolean} */
+  /** @type {boolean} Whether another source read this word's position, in the word's last comparison. */
   this.compTruth = false;
-  /** @type {boolean} */
+  /** @type {boolean} Whether every source compared at this word, in its last comparison, read it as `text`. */
   this.matchTruth = false;
   /** @type {string} */
   this.id = id;
@@ -620,6 +666,42 @@ function asciiPunctuation(text) {
 }
 
 /**
+ * The source name a page's own readings carry.
+ * @param {OcrPage} page
+ */
+export const readingSource = (page) => (page.textSource === 'scribe.js' || page.textSource === 'tesseract' ? 'scribe' : (page.textSource || 'unknown'));
+
+/**
+ * The distinct readings of a word, with the sources behind each.
+ * Two readings share a group when the comparison function counts them as equal and they cover the same number of words.
+ * The group holding `word.text` comes first and is marked `own`.
+ * @param {OcrWord} word
+ * @returns {Array<{text: string, span: number, own: boolean, readings: Array<Reading>}>}
+ */
+function groupReadings(word) {
+  const key = (/** @type {string} */ text, /** @type {number} */ span) => `${span}\u0000${asciiPunctuation(replaceLigatures(text))}`;
+  const ownKey = key(word.text, 1);
+  /** @type {Map<string, {text: string, span: number, own: boolean, readings: Array<Reading>}>} */
+  const groups = new Map();
+  for (const r of word.readings || []) {
+    const span = r.span || 1;
+    const k = key(r.text, span);
+    let g = groups.get(k);
+    if (!g) {
+      g = {
+        text: k === ownKey ? word.text : r.text, span, own: k === ownKey, readings: [],
+      };
+      groups.set(k, g);
+    }
+    g.readings.push(r);
+  }
+  const list = [...groups.values()];
+  const i = list.findIndex((g) => g.own);
+  if (i > 0) list.unshift(list.splice(i, 1)[0]);
+  return list;
+}
+
+/**
  * The ligature codepoint that is, or expands to, `text`.
  * @param {string} text
  * @returns {?string}
@@ -699,6 +781,60 @@ function rotateBbox(bbox, cosAngle, sinAngle, width, height) {
   bboxOut.bottom = sinAngle * (bbox.left - xCenter) + cosAngle * (bbox.bottom - yCenter) + yCenter;
 
   return bboxOut;
+}
+
+/**
+ * Map a bbox from the frame a line of `orientation` is stored in to page space.
+ * @param {bbox} bbox
+ * @param {number} orientation
+ * @param {dims} dims
+ * @returns {bbox}
+ */
+export function bboxToPageSpace(bbox, orientation, dims) {
+  const { width: w, height: h } = dims;
+  if (orientation === 1) {
+    return {
+      left: w - bbox.bottom, top: bbox.left, right: w - bbox.top, bottom: bbox.right,
+    };
+  }
+  if (orientation === 2) {
+    return {
+      left: w - bbox.right, top: h - bbox.bottom, right: w - bbox.left, bottom: h - bbox.top,
+    };
+  }
+  if (orientation === 3) {
+    return {
+      left: bbox.top, top: h - bbox.right, right: bbox.bottom, bottom: h - bbox.left,
+    };
+  }
+  return { ...bbox };
+}
+
+/**
+ * Map a page-space bbox into the frame a line of `orientation` is stored in.
+ * @param {bbox} box - bbox in page space.
+ * @param {number} orientation - line orientation (0-3).
+ * @param {dims} pageDims
+ * @returns {bbox} bbox in the line's orientation frame.
+ */
+export function bboxFromPageSpace(box, orientation, pageDims) {
+  const { width: w, height: h } = pageDims;
+  if (orientation === 1) {
+    return {
+      left: box.top, top: w - box.right, right: box.bottom, bottom: w - box.left,
+    };
+  }
+  if (orientation === 2) {
+    return {
+      left: w - box.right, top: h - box.bottom, right: w - box.left, bottom: h - box.top,
+    };
+  }
+  if (orientation === 3) {
+    return {
+      left: h - box.bottom, top: box.left, right: h - box.top, bottom: box.right,
+    };
+  }
+  return { ...box };
 }
 
 /**
@@ -844,7 +980,7 @@ function cloneLine(line) {
  */
 function cloneWord(word) {
   const wordNew = new OcrWord(word.line, word.id, word.text, { ...word.bbox });
-  wordNew.alt = word.alt ? word.alt.map((a) => ({ ...a })) : undefined;
+  wordNew.readings = word.readings ? word.readings.map((r) => ({ ...r })) : undefined;
   wordNew.conf = word.conf;
   wordNew.style = { ...word.style };
   if (word.styleRuns) wordNew.styleRuns = word.styleRuns.map((run) => ({ i: run.i, style: { ...run.style } }));
@@ -922,6 +1058,28 @@ function getMatchingWords(text, ocrPage) {
   }
 
   return matchArr;
+}
+
+/**
+ * Gets every non-overlapping run of consecutive words whose texts are exactly the quote's words, in page order.
+ * @param {string} text
+ * @param {OcrPage} ocrPage
+ * @returns {Array<Array<OcrWord>>}
+ */
+function getQuoteRuns(text, ocrPage) {
+  const tokens = String(text ?? '').trim().split(/\s+/).filter((t) => t.length > 0);
+  if (tokens.length === 0) return [];
+  const words = getPageWords(ocrPage);
+  /** @type {Array<Array<OcrWord>>} */
+  const runs = [];
+  for (let i = 0; i <= words.length - tokens.length; i++) {
+    const cand = words.slice(i, i + tokens.length);
+    if (cand.every((w, j) => w.text === tokens[j])) {
+      runs.push(cand);
+      i += tokens.length - 1;
+    }
+  }
+  return runs;
 }
 
 /**
@@ -1275,6 +1433,24 @@ export const updateOcrFormat = (pages) => {
         // Older .scribe files carry `poly` on every word, so drop it here or it re-exports forever.
         // @ts-ignore
         delete word.poly;
+        // @ts-ignore
+        if (word.alt) {
+          const own = readingSource(page);
+          /** @type {Array<Reading>} */
+          const readings = [{
+            source: own, text: word.text, conf: word.conf,
+          }];
+          // @ts-ignore
+          word.alt.forEach((a, i) => {
+            const theirs = a.source && a.source !== own;
+            readings.push({
+              source: a.source || own, text: a.text, conf: a.conf, ...(theirs ? {} : { rank: i + 2 }), ...(a.span > 1 ? { span: a.span } : {}), ...(a.msg ? { msg: a.msg } : {}),
+            });
+          });
+          word.readings = readings;
+          // @ts-ignore
+          delete word.alt;
+        }
       });
     });
   });
@@ -1299,6 +1475,7 @@ const ocr = {
   getDistinctChars,
   getMatchingWords,
   getMatchingWordsInLine,
+  getQuoteRuns,
   getMatchingWordIds,
   getDocMatches,
   getPageText,
@@ -1318,6 +1495,8 @@ const ocr = {
   deletePageWords,
   replaceLigatures,
   asciiPunctuation,
+  groupReadings,
+  readingSource,
   ligatureForText,
   scaleLine,
   scalePage,

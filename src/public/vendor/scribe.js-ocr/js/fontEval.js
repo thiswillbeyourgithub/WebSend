@@ -197,6 +197,9 @@ export async function evaluateFonts(docFonts, images, pageMetrics, pageArr, opt,
     nimbusMono: evalNimbusMono ? evalPagesFont(docFonts, images, pageMetrics, 'NimbusMono', pageArr, opt) : null,
   };
 
+  // Without this, the one-by-one awaits below would leave the rest unhandled when one rejects.
+  await Promise.all(Object.values(fontMetricsPromises));
+
   const fontMetricsTmp = {
     carlito: await fontMetricsPromises.carlito,
     nimbusSans: await fontMetricsPromises.nimbusSans,
@@ -256,19 +259,21 @@ const calcBestFonts = (fontMetrics) => {
 };
 
 /**
- * Run font optimization and validation for this document. Sets this document's default fonts to the
- * best-matching fonts, and returns `true` if sans or serif could be improved through optimization.
- *
- * This should still be run even when no character-level OCR data is present, as it is responsible for
- * picking the correct default sans/serif font. The only case where it does nothing is when there is
- * neither character-level OCR data nor images to compare against.
+ * Run font optimization and validation for this document.
+ * Sets the default sans and serif fonts to the best-matching fonts.
+ * Returns `true` if optimization improved sans or serif.
+ * Run it even without character-level OCR data, since it still picks the default fonts from the page images.
  * @param {ScribeDoc} doc
  * @param {Array<OcrPage>} ocrArr - Array of OCR pages to use for font optimization.
+ * @param {boolean} [evaluate=true] - Score the fonts against the page images.
+ *   When false, the default fonts and optimization choice already in the font state are kept.
  */
-export async function runOptimization(doc, ocrArr) {
+export async function runOptimization(doc, ocrArr, evaluate = true) {
   const docFonts = doc.fonts;
   const { images, pageMetrics } = doc;
   await loadBuiltInFontsRaw();
+  // The import starts the workers without waiting for them, so a .scribe sidecar's font restore can reach this point while the worker list still has holes.
+  await gs.schedulerReady;
 
   const calculateOpt = docFonts.state.charMetrics && Object.keys(docFonts.state.charMetrics).length > 0;
 
@@ -283,10 +288,12 @@ export async function runOptimization(doc, ocrArr) {
       .then((res) => {
         docFonts.opt = res;
       });
+    // The evaluation below runs before this promise is awaited, so a rejection needs a handler now.
+    optimizeFontContainerAllPromise.catch(() => {});
   }
 
   // If image data exists, select the correct font by comparing to the image.
-  if (images.inputModes.image || images.inputModes.pdf) {
+  if (evaluate && (images.inputModes.image || images.inputModes.pdf)) {
     // Evaluate default fonts using up to 5 pages.
     const pageNum = Math.min(images.pageCount, 5);
 
@@ -330,8 +337,7 @@ export async function runOptimization(doc, ocrArr) {
     await syncToWorkers(docFonts);
   }
 
-  // Await optimization on the no-image path too (the image branch above already did). Otherwise this
-  // returns before the optimized fonts finish registering, and a prompt terminate() orphans them.
+  // Without this await, the no-image path returns before the optimized fonts finish registering, and a prompt terminate() orphans them.
   if (optimizeFontContainerAllPromise) await optimizeFontContainerAllPromise;
 
   return docFonts.state.enableOpt;

@@ -9,11 +9,35 @@ import { range } from '../utils/miscUtils.js';
 import { opt } from './app.js';
 
 import { initPdfScheduler, PdfScheduler } from '../pdfWorkerMain.js';
+import {
+  acquireWorkers, releaseWorkers, retireWorkers, setRoomMaker,
+} from '../pdfWorkerPool.js';
 import { scribeDocDefaults } from './scribeDocDefaults.js';
-import { SKIPPED } from '../../tess/TessScheduler.js';
+import { SKIPPED, laneOf, LANE_RANK } from '../../tess/TessScheduler.js';
 import { ca } from '../canvasAdapter.js';
 
 /** @typedef {import('./scribeDoc.js').ScribeDoc} ScribeDoc */
+
+/**
+ * A raster of a page that is on its way to a viewer, which the page's thumbnail can be cut from.
+ * @typedef {Object} ViewerRaster
+ * @property {?import('../../tess/TessScheduler.js').Lane} lane - The lane of the render it comes from, or null when no render stands behind it.
+ * @property {PageMetrics} pm - The page it pictures.
+ * @property {number} invalidations - How often the page's renders had been invalidated when the raster was asked for.
+ * @property {number} rendersLanded - How many renders of the page had landed when the raster was asked for.
+ * @property {boolean} wanted - Whether a thumbnail request waits for it.
+ * @property {number} persistAs - The source page under which a thumbnail cut from the raster is stored in the host's thumbnail store, or -1 when it is not stored there.
+ * @property {Promise<?Blob>} thumbnail - The thumbnail cut from the raster once it lands, or null when none was.
+ * @property {(thumbnail: ?Promise<?Blob>) => void} settle - Settles `thumbnail`.
+ */
+
+/**
+ * A store of page thumbnails that outlives the document.
+ * @typedef {Object} PageThumbCache
+ * @property {(sourcePageN: number) => boolean} has
+ * @property {(sourcePageN: number) => Promise<?Blob>} get - The stored thumbnail, or null when it cannot be read.
+ * @property {(sourcePageN: number, blob: Blob) => void} put
+ */
 
 // Background renders can fail when they reuse a viewer render that is then dropped (skipped).
 // The background render retries when this happens.
@@ -91,6 +115,33 @@ function pdfBytesForScheduler(pdfData, usePdfSharedBuffer, scheduler) {
 
 let renderSourceIdCounter = 0;
 
+/** The renderer's decoded-image cache budget for a lease above one worker, the document the reader is moving around in. */
+const ACTIVE_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
+
+/** The budget for a single-worker lease, which renders one screen at a time. */
+const WARM_IMAGE_CACHE_BYTES = 16 * 1024 * 1024;
+
+/** @type {Set<RenderSource>} Sources with a live scheduler, for the pool's room-making. */
+const liveSources = new Set();
+
+setRoomMaker(async (shortfall) => {
+  let freed = 0;
+  const idle = [...liveSources]
+    .filter((src) => src.scheduler instanceof PdfScheduler && !src.pinned && !src.scheduler.busy && !(src.isExtracting && src.isExtracting()))
+    .sort((a, b) => a.lastUse - b.lastUse);
+  for (const src of idle) {
+    if (freed >= shortfall) break;
+    const n = src.scheduler instanceof PdfScheduler ? src.scheduler.workers.length : 0;
+    if (n > 1) {
+      await src.setWorkerTarget(1);
+      freed += n - 1;
+    } else {
+      await src.suspend();
+      freed += n;
+    }
+  }
+});
+
 /**
  * One render origin: a PDF's worker pool and its bytes.
  * Its `id` space is separate from `ScribeDoc.id`.
@@ -133,6 +184,18 @@ export class RenderSource {
   /** @type {?number} Fixed worker-pool size for this source. Null uses the global sizing. */
   workerN = null;
 
+  /** @type {boolean} Set by a host for the source of the document on screen, which the pool's room-making leaves alone. */
+  pinned = false;
+
+  /** @type {number} When this source last took a job, for the pool's room-making. */
+  lastUse = 0;
+
+  /** @type {?() => boolean} Whether the owning document is still extracting text, which a shrink or a suspend would cut short. */
+  isExtracting = null;
+
+  /** @type {boolean} Whether a host has asked for this source to sleep once its running job settles. */
+  sleepWhenIdle = false;
+
   /**
    * The source document's optimized substitute fonts, carried for overlay fidelity of pages copied out of it.
    * Placeholder in v1 (the basic editor is invisible-text-only), populated when font fidelity lands.
@@ -151,6 +214,7 @@ export class RenderSource {
    * @returns {Promise<import('../pdfWorkerMain.js').PdfScheduler | import('../pdfWorkerMain.js').PdfSchedulerInProcess>}
    */
   getScheduler = async () => {
+    this.lastUse = performance.now();
     if (this.scheduler) return this.scheduler;
     if (!this.#schedulerReady) {
       const spawn = initPdfScheduler(this.workerN ?? undefined).then(async (s) => {
@@ -159,6 +223,7 @@ export class RenderSource {
           this.#reloadOnWake = false;
         }
         this.scheduler = s;
+        liveSources.add(this);
         return s;
       });
       // A failed spawn must not poison the source for the session, so the next call retries.
@@ -184,16 +249,48 @@ export class RenderSource {
     this.scheduler = null;
     this.#schedulerReady = null;
     this.#reloadOnWake = this.pdfData != null;
+    liveSources.delete(this);
     await s.terminate();
   };
 
   terminate = async () => {
     if (!this.scheduler && this.#schedulerReady) await this.#schedulerReady.catch(() => {});
+    liveSources.delete(this);
     if (this.scheduler) {
       await this.scheduler.terminate();
       this.scheduler = null;
       this.#schedulerReady = null;
     }
+  };
+
+  /**
+   * Grow or shrink this source's lease to `n` workers in place. New workers load the document and join the live scheduler, and surplus ones leave after their running job.
+   * A source with no pool yet records `n` as the size of its next spawn.
+   * @param {number} n
+   */
+  setWorkerTarget = async (n) => {
+    this.workerN = n;
+    const s = await this.getScheduler();
+    if (!(s instanceof PdfScheduler) || this.scheduler !== s) return;
+    const have = s.workers.length;
+    if (n > have) {
+      const fresh = await acquireWorkers(n - have);
+      // The source may have suspended or been asked for another size while the workers were coming.
+      if (this.scheduler !== s || this.workerN !== n || !this.pdfData) {
+        await releaseWorkers(fresh);
+        return;
+      }
+      const bytes = pdfBytesForScheduler(this.pdfData, opt.usePdfSharedBuffer, s);
+      await Promise.all(fresh.map((w) => w.loadPdfForParsing({ pdfBytes: bytes })));
+      if (this.scheduler !== s || this.workerN !== n) {
+        await releaseWorkers(fresh);
+        return;
+      }
+      s.addWorkers(fresh);
+    } else if (n < have) {
+      retireWorkers(s.removeWorkers(have - n));
+    }
+    await s.setImageCacheBudget(n > 1 ? ACTIVE_IMAGE_CACHE_BYTES : WARM_IMAGE_CACHE_BYTES);
   };
 }
 
@@ -360,6 +457,158 @@ export class ImageStore {
     const dims = this.#pageMetrics[n]?.dims;
     if (records.length === 0 || !dims) return null;
     return { records, dims: { width: dims.width, height: dims.height } };
+  };
+
+  /**
+   * The raster on its way to a viewer for each display slot.
+   * A thumbnail asked for in the meantime is cut from it instead of rendering the page a second time.
+   * @type {Map<number, ViewerRaster>}
+   */
+  #viewerRasters = new Map();
+
+  /**
+   * How many times each page's renders have been invalidated.
+   * Keyed by page rather than slot, since a page edit moves pages between slots.
+   * @type {WeakMap<PageMetrics, number>}
+   */
+  #invalidations = new WeakMap();
+
+  /**
+   * The number of this store's renders of each page that have landed.
+   * @type {WeakMap<PageMetrics, number>}
+   */
+  #rendersLanded = new WeakMap();
+
+  /**
+   * The thumbnails cut from a raster this store did not render, each with the promise that tells its holders it has been replaced.
+   * Such a thumbnail stands only until this store's own render of its page lands.
+   * @type {WeakMap<Promise<?Blob>, {replaced: Promise<void>, announce: () => void}>}
+   */
+  #interimThumbs = new WeakMap();
+
+  /** @type {?PageThumbCache} */
+  #thumbCache = null;
+
+  /**
+   * Give the document a store of page thumbnails that outlives it.
+   * The store must hold thumbnails of this document's own PDF alone, since a thumbnail is filed by its page's index in that file.
+   * @param {?PageThumbCache} cache
+   */
+  setThumbCache = (cache) => {
+    this.#thumbCache = cache;
+  };
+
+  /**
+   * The source page under which display slot `n`'s thumbnail is filed in the host's thumbnail store, or -1 when it is not kept there.
+   * @param {number} n - Page number
+   * @param {?RenderEdits} edits
+   * @returns {number}
+   */
+  #thumbCachePage = (n, edits) => {
+    const pm = this.#pageMetrics[n];
+    const sourcePageN = pm?.sourcePageN ?? n;
+    const ownPage = (pm?.sourceId ?? this.primarySourceId) === this.primarySourceId && sourcePageN >= 0;
+    const kept = this.#thumbCache && this.inputModes.pdf && this.pdfDims300[n] && ownPage && edits === null && !this.#ephemeralRecords.has(n);
+    return kept ? sourcePageN : -1;
+  };
+
+  /**
+   * Record that a raster of page `n` is on its way to a viewer.
+   * @param {number} n - Page number
+   * @param {?import('../../tess/TessScheduler.js').Lane} lane - The lane of the render it comes from, or null when no render stands behind it.
+   * @param {number} [persistAs=-1] - The source page under which a thumbnail cut from the raster is stored in the host's thumbnail store.
+   * @returns {ViewerRaster}
+   */
+  #expectRaster = (n, lane, persistAs = -1) => {
+    const pm = this.#pageMetrics[n];
+    /** @type {(thumbnail: ?Promise<?Blob>) => void} */
+    let settle = () => {};
+    /** @type {Promise<?Blob>} */
+    const thumbnail = new Promise((resolve) => { settle = resolve; });
+    const coming = {
+      lane, pm, invalidations: this.#invalidations.get(pm) || 0, rendersLanded: this.#rendersLanded.get(pm) || 0, wanted: false, persistAs, thumbnail, settle,
+    };
+    this.#viewerRasters.set(n, coming);
+    return coming;
+  };
+
+  /**
+   * End the wait for a raster of page `n`, and cut the page's thumbnail from it when one is called for.
+   * The caller may close `raster` once this returns.
+   * @param {number} n - The slot the raster was asked for.
+   * @param {ViewerRaster} coming
+   * @param {?ImageBitmap} raster - Null when none came.
+   * @param {boolean} rendered - Whether this store rendered it.
+   */
+  #rasterLanded = (n, coming, raster, rendered) => {
+    if (this.#viewerRasters.get(n) === coming) this.#viewerRasters.delete(n);
+    /** @type {?Promise<?Blob>} */
+    let cut = null;
+    try {
+      if (rendered && raster && coming.pm) this.#rendersLanded.set(coming.pm, (this.#rendersLanded.get(coming.pm) || 0) + 1);
+      // A page edit can have moved the page since the raster was asked for, and the page's thumbnail has moved with it.
+      const slot = this.#pageMetrics.indexOf(coming.pm);
+      const held = slot >= 0 ? this.thumbnails[slot] : null;
+      const replaces = rendered && !!held && this.#interimThumbs.has(held);
+      const called = coming.wanted || held === undefined || replaces;
+      if (!raster || !called || (this.#invalidations.get(coming.pm) || 0) !== coming.invalidations) return;
+      // A thumbnail cut from a raster from elsewhere stands only until a render of its page replaces it.
+      // So none is cut for a page the document no longer holds, or once a render of the page has landed since the raster was asked for, because that render is the newer picture.
+      if (!rendered && (slot < 0 || (this.#rendersLanded.get(coming.pm) || 0) !== coming.rendersLanded)) return;
+      const storedAs = rendered ? -1 : this.#thumbCachePage(slot, this.#editsForPage(slot, false));
+      if (storedAs >= 0 && this.#thumbCache?.has(storedAs)) return;
+      // This runs before the cut checks so the interim thumbnail is dropped even when this render cannot be cut into its replacement.
+      if (replaces) this.#retireThumbnail(slot);
+      if (raster.width < THUMBNAIL_W || typeof OffscreenCanvas === 'undefined') return;
+      const canvas = ca.makeCanvas(THUMBNAIL_W, Math.max(1, Math.round(THUMBNAIL_W * (raster.height / raster.width))));
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(raster, 0, 0, canvas.width, canvas.height);
+      const p = canvas.convertToBlob({ type: 'image/jpeg', quality: 0.6 }).then((blob) => {
+        ca.closeDrawable(canvas);
+        return blob;
+      }).catch(() => {
+        ca.closeDrawable(canvas);
+        return null;
+      });
+      // Whether the cut is stored was decided from what the render was asked to draw, since the page may have been edited while it ran.
+      if (rendered && coming.persistAs >= 0) p.then((blob) => { if (blob) this.#thumbCache?.put(coming.persistAs, blob); });
+      // The page's thumbnail is this cut, or else the request that has been waiting for it.
+      const standing = held === undefined || replaces ? p : held;
+      if (standing === p) {
+        this.thumbnails[slot] = p;
+        p.then((r) => {
+          const at = r === null ? this.thumbnails.indexOf(p) : -1;
+          if (at >= 0) this.thumbnails[at] = undefined;
+        });
+      }
+      if (!rendered && standing) {
+        let announce = () => {};
+        /** @type {Promise<void>} */
+        const replaced = new Promise((resolve) => { announce = resolve; });
+        this.#interimThumbs.set(standing, { replaced, announce });
+      }
+      cut = p;
+    } finally {
+      coming.settle(cut);
+    }
+  };
+
+  /**
+   * Announce that a raster of page `n` is on its way to a viewer.
+   * A thumbnail asked for in the meantime is cut from that raster instead of rendering the page again.
+   * `renderViewerRaster` does this for its own renders.
+   * A viewer calls it for a raster it has from elsewhere, and for a render it will ask for only when the page's turn comes.
+   * @param {number} n - Page number
+   * @param {?import('../../tess/TessScheduler.js').Lane} [lane=null] - The lane of the render the raster will come from, which a thumbnail asked for in a lane served ahead of it does not wait for.
+   *   Null for a raster no render stands behind, which every thumbnail waits for.
+   * @returns {(raster?: ?ImageBitmap) => void} Ends the wait.
+   *   The viewer calls it once the raster has landed, the page's render has been asked for, or neither will happen.
+   *   A raster passed to it must be at the page's own orientation, and supplies the thumbnail only when it is at least thumbnail width.
+   */
+  expectViewerRaster = (n, lane = null) => {
+    const coming = this.#expectRaster(n, lane);
+    return (raster = null) => this.#rasterLanded(n, coming, raster, false);
   };
 
   /** @type {Map<string, Promise<?{ program: ?import('../pdf/glyphResolve.js').EditFontProgram, faceName: ?string, bytes: ?ArrayBuffer }>>} */
@@ -530,19 +779,37 @@ export class ImageStore {
     this.binary[n] = undefined;
     this.nativeProps[n] = undefined;
     this.binaryProps[n] = undefined;
+    const pm = this.#pageMetrics[n];
+    if (pm) this.#invalidations.set(pm, (this.#invalidations.get(pm) || 0) + 1);
+    this.#viewerRasters.delete(n);
+    this.#retireThumbnail(n);
+  };
+
+  /**
+   * How many times page `n`'s renders have been invalidated.
+   * @param {number} n - Page number
+   * @returns {number}
+   */
+  renderInvalidations = (n) => this.#invalidations.get(this.#pageMetrics[n]) || 0;
+
+  /**
+   * Drop display slot `n`'s thumbnail.
+   * A thumbnail rail keeps showing the old picture until the next one is in, so its URL is retired instead of revoked.
+   * @param {number} n - Page number
+   */
+  #retireThumbnail = (n) => {
     const oldThumb = this.thumbnails[n];
     this.thumbnails[n] = undefined;
-    if (oldThumb) {
-      // A thumbnail rail keeps showing the old picture while the page re-renders, so this URL is retired instead of revoked.
-      Promise.resolve(oldThumb).then((blob) => {
-        if (!blob) return;
-        const url = this.thumbnailUrls.get(blob);
-        if (url) {
-          this.thumbnailUrls.delete(blob);
-          (this.retiredThumbnailUrls[n] ||= []).push(url);
-        }
-      }).catch(() => {});
-    }
+    if (!oldThumb) return;
+    this.#interimThumbs.get(oldThumb)?.announce();
+    Promise.resolve(oldThumb).then((blob) => {
+      if (!blob) return;
+      const url = this.thumbnailUrls.get(blob);
+      if (url) {
+        this.thumbnailUrls.delete(blob);
+        (this.retiredThumbnailUrls[n] ||= []).push(url);
+      }
+    }).catch(() => {});
   };
 
   /** This document's own (primary) render source, or `null` before one is created. @returns {?RenderSource} */
@@ -556,6 +823,7 @@ export class ImageStore {
     if (!src) {
       src = new RenderSource(++renderSourceIdCounter);
       src.refCount = 1;
+      src.isExtracting = () => this.#doc._extracting;
       this.sources.set(src.id, src);
       this.primarySourceId = src.id;
     }
@@ -593,6 +861,48 @@ export class ImageStore {
    * @returns {Promise<import('../pdfWorkerMain.js').PdfScheduler | import('../pdfWorkerMain.js').PdfSchedulerInProcess>}
    */
   getPdfScheduler = async () => this.#ensurePrimarySource().getScheduler();
+
+  /** @type {Map<object, Set<number>>} The pages each viewer of this document still wants rendered, for the focus move's keep set. */
+  #keepByViewer = new Map();
+
+  /**
+   * Set the page the viewer is on and the pages it still wants, so this document's staged display renders rank by distance to the page and the rest are dropped.
+   * Several viewers can show one document, so the dropped set is what no viewer wants.
+   * @param {?number} n - Page number
+   * @param {?Set<number>} [keep] - The pages the viewer still wants; null leaves the staged renders alone.
+   * @param {object} [viewer] - The viewer asking, which owns its own keep set.
+   */
+  setViewerFocus = (n, keep = null, viewer = this) => {
+    let union = null;
+    if (keep) {
+      this.#keepByViewer.set(viewer, keep);
+      union = new Set();
+      for (const pages of this.#keepByViewer.values()) for (const p of pages) union.add(p);
+    }
+    this.#primarySource?.scheduler?.setViewerFocus(n, union);
+  };
+
+  /**
+   * Set the page at the center of the thumbnail rail, so this document's staged preview renders rank by distance to it.
+   * @param {?number} n - Page number
+   */
+  setThumbFocus = (n) => {
+    this.#primarySource?.scheduler?.setThumbFocus(n);
+  };
+
+  /**
+   * Grow or shrink this document's own lease to `n` workers in place.
+   * @param {number} n
+   */
+  setWorkerTarget = (n) => this.#ensurePrimarySource().setWorkerTarget(n);
+
+  /**
+   * Mark this document's own source as the one on screen, which the pool's room-making leaves alone.
+   * @param {boolean} pinned
+   */
+  setPinned = (pinned) => {
+    this.#ensurePrimarySource().pinned = pinned;
+  };
 
   loadCount = 0;
 
@@ -641,7 +951,7 @@ export class ImageStore {
       // The render was dropped from the queue (e.g. evicted to keep the viewer lane bounded).
       if (result === SKIPPED) return SKIPPED;
       this.#recordRenderCost(n, result.perf);
-      // A failure/blank render always returns a `dataUrl`, even when a bitmap was requested.
+      // A failed render always returns a `dataUrl`, even when a bitmap was requested.
       if (result.bitmap) return ImageWrapper.fromBitmap(n, result.bitmap, result.colorMode);
       return new ImageWrapper(n, result.dataUrl, result.colorMode);
     }
@@ -653,21 +963,37 @@ export class ImageStore {
    * The result is not cached in `native[n]`, so `getNative` consumers (OCR, export, coordinates) still get the full-resolution render.
    * @param {number} n - Page number
    * @param {number} targetWidth - Raster width in pixels; `pageMetrics[n].dims.width` renders the same pixels `getNative` would.
-   * @param {boolean} [forViewer=true] - Render in the viewer lane: prioritized, but droppable to `SKIPPED`.
-   *   Pass `false` when the render must complete.
+   * @param {import('../../tess/TessScheduler.js').Lane|boolean} [lane='display'] - The lane the render is served in; `true` is display and `false` background.
+   *   A display render, or a prefetch render of a page beyond the screen, serves the viewer's canvas and may be dropped to `SKIPPED` when the viewer moves on; a background render always completes.
    * @returns {Promise<ImageWrapper | typeof SKIPPED>}
    */
-  renderViewerRaster = async (n, targetWidth, forViewer = true) => {
+  renderViewerRaster = async (n, targetWidth, lane = 'display') => {
     if (!this.inputModes.pdf) throw new Error('renderViewerRaster requires PDF input.');
+    const viewerLane = laneOf(lane);
+    const forViewer = viewerLane === 'display' || viewerLane === 'prefetch';
+    const edits = this.#editsForPage(n, forViewer);
     const color = scribeDocDefaults.colorMode === 'color';
     const pm = this.#pageMetrics[n];
-    // Display slot `n` may hold a page copied from another document. Render it from its own source, not this doc's.
-    const pdfScheduler = await this.resolveSource(pm).getScheduler();
-    // Display slot `n` may have been reordered. Raster its source page, not its position.
-    const sourcePageN = pm.sourcePageN ?? n;
-    const result = await pdfScheduler.renderPdfPage({
-      pageIndex: sourcePageN, colorMode: color ? 'color' : 'gray', targetWidth, outputFormat: 'bitmap', edits: this.#editsForPage(n, forViewer),
-    }, forViewer);
+    // Recorded before the first await, so the rail's request for the same page, staged in the same task, finds the render coming.
+    // A render that hides the line open in the editor does not picture the page as the document has it, so no thumbnail is cut from it.
+    // The host's thumbnail store holds color pictures, so a cut from a gray render is not stored there.
+    const coming = forViewer && !this.#ephemeralRecords.has(n) ? this.#expectRaster(n, viewerLane, color ? this.#thumbCachePage(n, edits) : -1) : null;
+    /** @type {Awaited<ReturnType<PdfScheduler['renderPdfPage']>>} */
+    let result;
+    /** @type {?ImageBitmap} */
+    let bitmap = null;
+    try {
+      // Display slot `n` may hold a page copied from another document. Render it from its own source, not this doc's.
+      const pdfScheduler = await this.resolveSource(pm).getScheduler();
+      // Display slot `n` may have been reordered. Raster its source page, not its position.
+      const sourcePageN = pm.sourcePageN ?? n;
+      result = await pdfScheduler.renderPdfPage({
+        pageIndex: sourcePageN, colorMode: color ? 'color' : 'gray', targetWidth, outputFormat: 'bitmap', edits,
+      }, lane);
+      if (result !== SKIPPED && result.bitmap) bitmap = result.bitmap;
+    } finally {
+      if (coming) this.#rasterLanded(n, coming, bitmap, true);
+    }
     if (result === SKIPPED) return SKIPPED;
     this.#recordRenderCost(n, result.perf);
     if (result.bitmap) return ImageWrapper.fromBitmap(n, result.bitmap, result.colorMode);
@@ -864,28 +1190,68 @@ export class ImageStore {
    * @param {boolean} [fresh=false] - Render at exactly `widthPx`, bypassing the thumbnail cache: no cached Blob is returned (first-requested width otherwise wins) and the result is not cached.
    * @param {'jpeg'|'webp'} [format='jpeg'] - Output encoding. The cache is format-blind, so a non-default format should pass `fresh`.
    *   JPEG stays the default because Safari cannot encode WebP (an unsupported type falls back to PNG).
+   * @param {import('../../tess/TessScheduler.js').Lane} [lane] - The lane the render is served in: preview for a cached thumbnail, store for a fresh one.
+   *   A preview render may be dropped, which resolves null, and the cleared slot is rendered again on the next ask.
    * @returns {Promise<?Blob>} An encoded image Blob, or `null` if the page cannot be rendered.
    */
-  renderThumbnail = (n, widthPx = 150, quality = 0.6, fresh = false, format = 'jpeg') => {
-    if (!fresh && this.thumbnails[n]) return this.thumbnails[n];
+  renderThumbnail = (n, widthPx = 150, quality = 0.6, fresh = false, format = 'jpeg', lane = fresh ? 'store' : 'preview') => {
+    const held = fresh ? undefined : this.thumbnails[n];
+    if (held && !this.#interimThumbs.has(held)) return held;
+    // The host's thumbnail store keeps the one thumbnail every display surface asks for, so a request with other parameters neither reads nor fills it.
+    const storable = !fresh && widthPx === THUMBNAIL_W && format === 'jpeg' && quality === 0.6;
+    const storedAs = storable ? this.#thumbCachePage(n, this.#editsForPage(n, false)) : -1;
+    const storedIn = storedAs >= 0 && this.#thumbCache?.has(storedAs) ? this.#thumbCache : null;
+    if (held) {
+      if (!storedIn) return held;
+      this.#retireThumbnail(n);
+    }
     if (!this.inputModes.image && !this.inputModes.pdf) return Promise.resolve(null);
 
+    // A page edit made while the request waits moves the page to another slot, and the request with it, so the page's slot is found again after each wait.
+    const pm = this.#pageMetrics[n];
     const p = (async () => {
-      if (this.inputModes.pdf) {
-        const dims300 = this.pdfDims300[n];
-        if (!dims300) return null;
-        const pm = this.#pageMetrics[n];
-        // Display slot `n` may hold a page copied from another document, so render it from its own source, not this doc's.
-        const pdfScheduler = await this.resolveSource(pm).getScheduler();
-        const dpi = 300 * (widthPx / dims300.width);
-        // Display slot `n` may have been reordered, so raster its source page, not its position.
-        const sourcePageN = pm?.sourcePageN ?? n;
-        const result = await pdfScheduler.renderPdfPage({
-          pageIndex: sourcePageN, colorMode: 'color', dpi, outputFormat: format, quality, edits: this.#editsForPage(n, false),
-        }, false);
-        return result && result !== SKIPPED ? result.blob ?? null : null;
+      let slot = n;
+      if (storedIn) {
+        const stored = await storedIn.get(storedAs);
+        if (stored) return stored;
+        if (pm) slot = this.#pageMetrics.indexOf(pm);
       }
-      const native = await this.getNative(n);
+      if (!fresh) {
+        // A raster of the page on its way to a viewer supplies the thumbnail.
+        // One in a lane served after this request's is not waited for, so a rail row on screen never waits for a page beyond the screen.
+        // A raster that lands without supplying it can have started the page's render, so the loop checks that one too.
+        for (let coming = this.#viewerRasters.get(slot);
+          coming && coming.pm === pm && (coming.lane === null || LANE_RANK[coming.lane] <= LANE_RANK[lane]);
+          coming = this.#viewerRasters.get(slot)) {
+          coming.wanted = true;
+          const cut = await coming.thumbnail;
+          if (cut) return cut;
+          if (pm) slot = this.#pageMetrics.indexOf(pm);
+        }
+      }
+      if (this.inputModes.pdf) {
+        if (!this.pdfDims300[slot]) return null;
+        // The page may have been copied from another document, so it is rendered from its own source, not this doc's.
+        const pdfScheduler = await this.resolveSource(pm).getScheduler();
+        // The page's size and edits are read after the last wait, from the slot the page then holds.
+        if (pm) slot = this.#pageMetrics.indexOf(pm);
+        const dims300 = this.pdfDims300[slot];
+        if (!dims300) return null;
+        const dpi = 300 * (widthPx / dims300.width);
+        // The page may have been reordered, so its source page is rastered, not its position.
+        const sourcePageN = pm?.sourcePageN ?? slot;
+        const edits = this.#editsForPage(slot, false);
+        // Whether the render is stored is decided here, from what it is asked to draw, since the page may be edited while it runs.
+        const persistAs = storable ? this.#thumbCachePage(slot, edits) : -1;
+        const result = await pdfScheduler.renderPdfPage({
+          pageIndex: sourcePageN, colorMode: 'color', dpi, outputFormat: format, quality, edits,
+        }, lane);
+        const blob = result && result !== SKIPPED ? result.blob ?? null : null;
+        if (blob && persistAs >= 0) this.#thumbCache?.put(persistAs, blob);
+        return blob;
+      }
+      if (slot < 0) return null;
+      const native = await this.getNative(slot);
       if (!native) return null;
       const bitmap = await ca.getImageBitmap(native.src);
       const canvas = ca.makeCanvas(widthPx, Math.max(1, Math.round(widthPx * (bitmap.height / bitmap.width))));
@@ -903,20 +1269,32 @@ export class ImageStore {
     if (!fresh) {
       this.thumbnails[n] = p;
       // Clear the cache slot if the render failed, so a later call can retry.
-      p.then((r) => { if (r === null && this.thumbnails[n] === p) this.thumbnails[n] = undefined; })
-        .catch(() => { if (this.thumbnails[n] === p) this.thumbnails[n] = undefined; });
+      // The request is found where it stands, since a page edit can have moved it with its page.
+      p.then((r) => r === null, () => true).then((failed) => {
+        const at = failed ? this.thumbnails.indexOf(p) : -1;
+        if (at >= 0) this.thumbnails[at] = undefined;
+      });
     }
     return p;
   };
 
   /**
    * A single object URL for page `n`'s thumbnail, created once and reused by every display surface.
+   * The URL is always of the thumbnail the page has when this resolves.
    * @param {number} n
+   * @param {import('../../tess/TessScheduler.js').Lane} [lane='preview'] - preview for a row on screen, prefetch for one mounted beyond it.
+   * @param {?() => void} [onReplaced=null] - Called once when the thumbnail handed out has been replaced or dropped, if it was cut from a raster this store did not render.
+   *   The caller then asks again. It is never called before the URL is handed out.
    * @returns {Promise<?string>} The URL, or null if the page cannot be rendered.
    */
-  thumbnailUrl = async (n) => {
-    const blob = await this.renderThumbnail(n, THUMBNAIL_W);
+  thumbnailUrl = async (n, lane = 'preview', onReplaced = null) => {
+    const pm = this.#pageMetrics[n];
+    const requested = this.renderThumbnail(n, THUMBNAIL_W, 0.6, false, 'jpeg', lane);
+    const blob = await requested;
     if (!blob) return null;
+    const slot = pm ? this.#pageMetrics.indexOf(pm) : -1;
+    if (slot >= 0 && this.thumbnails[slot] !== requested) return this.thumbnailUrl(slot, lane, onReplaced);
+    if (onReplaced) this.#interimThumbs.get(requested)?.replaced.then(onReplaced);
     // Two `<img>` elements pointing at one URL share a single decode.
     let url = this.thumbnailUrls.get(blob);
     if (!url) {
@@ -1030,6 +1408,9 @@ export class ImageStore {
     this.#editFontResolved.clear();
     this.#type3HashCache.clear();
     this.#type3HashResolved.clear();
+    this.#keepByViewer.clear();
+    this.#viewerRasters.clear();
+    this.#thumbCache = null;
     if (typeof FontFace !== 'undefined') {
       // `doc.clear()` reissues the id right after this call.
       const prefix = `_edit_d${this.#doc.id}_`;

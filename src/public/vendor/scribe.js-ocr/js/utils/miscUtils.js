@@ -1,5 +1,6 @@
 // File summary:
 // Various utility functions used in other files.
+import { opt } from '../containers/app.js';
 
 // Includes all capital letters except for "J" and "Q"
 export const ascCharArr = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'P', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
@@ -327,6 +328,10 @@ export function countSubstringOccurrences(string, subString, allowOverlapping, c
  * @param {string} fileName - File name.
  */
 export const saveAs = async (content, fileName) => {
+  if (opt.saveAs) {
+    await opt.saveAs(content, fileName);
+    return;
+  }
   if (typeof process !== 'undefined') {
     const { promises: fsPromises } = await import('node:fs');
     const buffer = content instanceof ArrayBuffer ? Buffer.from(content) : content;
@@ -363,6 +368,8 @@ export const reduceEvalMetrics = (evalMetricsArr) => evalMetricsArr.reduce((acc,
   incorrect: acc.incorrect + curr.incorrect,
   missed: acc.missed + curr.missed,
   extra: acc.extra + curr.extra,
+  extraInText: (acc.extraInText || 0) + (curr.extraInText || 0),
+  extraOutsideText: (acc.extraOutsideText || 0) + (curr.extraOutsideText || 0),
   correctLowConf: acc.correctLowConf + curr.correctLowConf,
   incorrectHighConf: acc.incorrectHighConf + curr.incorrectHighConf,
 }), {
@@ -371,6 +378,8 @@ export const reduceEvalMetrics = (evalMetricsArr) => evalMetricsArr.reduce((acc,
   incorrect: 0,
   missed: 0,
   extra: 0,
+  extraInText: 0,
+  extraOutsideText: 0,
   correctLowConf: 0,
   incorrectHighConf: 0,
 });

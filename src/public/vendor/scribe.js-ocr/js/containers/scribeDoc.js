@@ -10,6 +10,7 @@ import {
   addLinks as addLinksImpl, removeLinks as removeLinksImpl,
 } from '../addHighlights.js';
 import { resolveCitation as resolveCitationImpl } from '../resolveCitation.js';
+import { parseDocAddress, resolveDocAddress as resolveDocAddressImpl } from '../docAddress.js';
 import { setType3GlyphMappings as setType3GlyphMappingsImpl } from '../type3GlyphMappings.js';
 import { assignPageLineNums } from '../import/assignPageLineNums.js';
 import { setFormValue as setFormValueImpl } from '../formFields.js';
@@ -27,6 +28,7 @@ import { subsetPdf, stripMetadataPdf } from '../export/pdf/subsetPdf.js';
 import { defaultScrubOpts } from '../pdf/metadata/scrubMetadata.js';
 import { getMetadataImpl } from '../pdf/metadata/metadataInspect.js';
 import { getResourceInventoryImpl } from '../pdf/resourceInventory.js';
+import { diffDocText } from '../textDiff.js';
 import { dropFromWorkers, enableOpt as enableFontOptImpl } from '../fontContainerMain.js';
 import {
   recognize as recognizeImpl,
@@ -36,7 +38,7 @@ import {
   evalOCRPage as evalOCRPageImpl,
   insertParsedPage as insertParsedPageImpl,
 } from '../recognizeConvert.js';
-import { importFiles as importFilesImpl, importFilesSupp as importFilesSuppImpl } from '../import/import.js';
+import { importFiles as importFilesImpl, importFilesSupp as importFilesSuppImpl, hydrateSeeded as hydrateSeededImpl } from '../import/import.js';
 import {
   remapOutline, cloneOutline, makeOutlineNode, findOutlineEntry, isOutlineDescendant, reassignOutlineIds,
 } from '../objects/outlineObjects.js';
@@ -61,6 +63,7 @@ function uniqueLayers(layers) {
 function densePageArrays(doc) {
   const arrs = [...uniqueLayers(doc.ocr), ...uniqueLayers(doc.ocrRaw)];
   arrs.push(doc.pageMetrics, doc.layoutRegions.pages, doc.layoutDataTables.pages, doc.annotations.pages, doc.contentEdits.pages, doc.nativeText.pages, doc.fillShapes.pages);
+  arrs.push(doc.truth.pages, doc.hocrSource.pages);
   if (Array.isArray(doc.vis)) arrs.push(doc.vis);
   if (Array.isArray(doc.ocrTiming)) arrs.push(doc.ocrTiming);
   if (Array.isArray(doc.convertPageWarn)) arrs.push(doc.convertPageWarn);
@@ -199,6 +202,19 @@ function snapshotPage(doc, i) {
     for (const g of fillShapes.glyphBoxes) g.id = wordIdMap.get(g.id) || g.id;
   }
 
+  /** @type {?TruthPageRecord} */
+  const truth = cloneAt(doc.truth.pages) ?? null;
+  if (truth) {
+    for (const key of /** @type {const} */ (['words', 'unresolved'])) {
+      const src = truth[key];
+      if (!src) continue;
+      /** @type {Record<string, any>} */
+      const remapped = {};
+      for (const [id, entry] of Object.entries(src)) remapped[wordIdMap.get(id) || id] = entry;
+      truth[key] = remapped;
+    }
+  }
+
   return {
     ocr,
     ocrRaw,
@@ -209,6 +225,9 @@ function snapshotPage(doc, i) {
     contentEdits,
     nativeText,
     fillShapes,
+    truth,
+    // A copy gets fresh line and paragraph ids, which the source markup's placeholders would no longer name.
+    hocrSource: null,
     srcDocId: doc.id,
     vis: cloneAt(doc.vis),
     ocrTiming: cloneAt(doc.ocrTiming),
@@ -427,6 +446,18 @@ class PageHistory {
 }
 
 /**
+ * One step of the document's undo timeline.
+ * @typedef {Object} DocHistoryEntry
+ * @property {string} surface
+ * @property {string} label
+ * @property {() => any} undo
+ * @property {() => any} redo
+ * @property {Array<DocHistoryEntry>} [children] - The steps a group folds into one.
+ * @property {{annotations: {pages: Array<Array<object>>}, list: Array<number>, before: Array<Array<object>>, after: Array<Array<object>>}} [annotStates]
+ *   The two states an annotation step moves between, one pair per page of `list`.
+ */
+
+/**
  * The document's single undo/redo timeline, ordered across every editing surface.
  * Each surface keeps its own restore logic and registers one entry here per user action.
  */
@@ -434,13 +465,13 @@ export class DocHistory {
   static LIMIT = 100;
 
   constructor() {
-    /** @type {Array<{surface: string, label: string, undo: () => any, redo: () => any}>} */
+    /** @type {Array<DocHistoryEntry>} */
     this.undoStack = [];
-    /** @type {Array<{surface: string, label: string, undo: () => any, redo: () => any}>} */
+    /** @type {Array<DocHistoryEntry>} */
     this.redoStack = [];
     // Undo handlers re-enter the same mutation functions that record entries, so recording is suspended while one is restoring.
     this.suspended = false;
-    /** @type {?Array<{surface: string, label: string, undo: () => any, redo: () => any}>} */
+    /** @type {?Array<DocHistoryEntry>} */
     this._fold = null;
   }
 
@@ -448,7 +479,7 @@ export class DocHistory {
 
   get canRedo() { return this.redoStack.length > 0; }
 
-  /** @param {{surface: string, label: string, undo: () => any, redo: () => any}} entry */
+  /** @param {DocHistoryEntry} entry */
   record(entry) {
     if (this.suspended) return;
     if (this._fold) { this._fold.push(entry); return; }
@@ -493,6 +524,8 @@ export class DocHistory {
           label,
           undo: () => runAll(reversed, 'undo'),
           redo: () => runAll(entries, 'redo'),
+          // Kept so `prependAnnotRows` can reach the annotation states its steps hold.
+          children: entries,
         });
       }
     }
@@ -607,7 +640,34 @@ export class DocHistory {
       label,
       undo: () => { changed.forEach((i) => { annotations.pages[list[i]] = before[i].slice(); }); return changed.map((i) => list[i]); },
       redo: () => { changed.forEach((i) => { annotations.pages[list[i]] = after[i].slice(); }); return changed.map((i) => list[i]); },
+      // `prependAnnotRows` edits these arrays in place, and the undo and redo closures read the same ones.
+      annotStates: {
+        annotations, list, before, after,
+      },
     });
+  }
+
+  /**
+   * Put `rows` at the start of every recorded state of page `n`'s annotations.
+   * Call it for rows that reach a page without being an edit, such as the page's own annotations read from the PDF after the user had already annotated it.
+   * Otherwise undoing the user's edit would restore a state from before the rows arrived, and remove them.
+   * @param {{ pages: Array<Array<object>> }} annotations - The document's annotation store.
+   * @param {number} n
+   * @param {Array<object>} rows
+   */
+  prependAnnotRows(annotations, n, rows) {
+    if (rows.length === 0) return;
+    const pending = [...this.undoStack, ...this.redoStack];
+    for (let k = 0; k < pending.length; k++) {
+      const entry = pending[k];
+      if (entry.children) pending.push(...entry.children);
+      const states = entry.annotStates;
+      if (!states || states.annotations !== annotations) continue;
+      const i = states.list.indexOf(n);
+      if (i < 0) continue;
+      states.before[i] = [...rows, ...states.before[i]];
+      states.after[i] = [...rows, ...states.after[i]];
+    }
   }
 
   /**
@@ -773,6 +833,22 @@ export class ScribeDoc {
     this.nativeText = { pages: [] };
 
     /**
+     * Per-page ground-truth process records.
+     * Serialized only into the `.scribe` session block, so a default export omits it.
+     * @type {{pages: Array<?TruthPageRecord>}}
+     */
+    this.truth = { pages: [] };
+
+    /**
+     * The hOCR markup each layer of the document was imported from.
+     * `head` holds each layer's `ocr-*` meta tags, keyed by layer name.
+     * `pages[n]` holds each layer's record for page `n`, keyed by layer name.
+     * Serialized only into the `.scribe` `session` block, so a default export omits it.
+     * @type {{head: Record<string, Array<string>>, pages: Array<?Record<string, HocrSourcePage>>}}
+     */
+    this.hocrSource = { head: {}, pages: [] };
+
+    /**
      * Characters recorded against Type 3 glyph outlines, keyed by the glyph's path hash.
      * The parser's `type3GlyphMappings` option and the PDF export use the same key.
      * Written through `setType3GlyphMappings`, which applies each change to the words in place.
@@ -820,6 +896,14 @@ export class ScribeDoc {
     this.redactions = { terms: [], matchCase: false, scannedAt: null };
 
     /**
+     * When this document was last edited and last recognized, as epoch milliseconds.
+     * Set by the app when it saves, never by edits or recognition.
+     * Serialized only into the `.scribe` `session` block, so a default export omits it.
+     * @type {{editedAt: ?number, recognizedAt: ?number}}
+     */
+    this.sessionMarks = { editedAt: null, recognizedAt: null };
+
+    /**
      * Document outline (bookmarks) as an editable tree; destinations are zero-based page indices.
      * Empty when the document has no bookmarks. Populated from the PDF on open (`ImageStore.openMainPDF`).
      * @type {Array<import('../objects/outlineObjects.js').OutlineNode>}
@@ -848,6 +932,17 @@ export class ScribeDoc {
      * @type {?() => void}
      */
     this._textReadySettle = null;
+
+    /** Whether a deferred extraction is still waiting for the host's `textStart`, with nothing yet in flight. */
+    this._textStartPending = false;
+
+    /**
+     * The on-demand load this document was opened with, until that load has finished.
+     * Null for a document opened whole.
+     * While it is set, `textReady` stays pending, so whatever awaits the document's text does not read just the few pages on hand.
+     * @type {?import('../import/import.js').SeededLoad}
+     */
+    this._seeded = null;
 
     this.fonts = new DocFonts();
     this.fonts.id = this.id;
@@ -1076,7 +1171,9 @@ export class ScribeDoc {
       }));
       spliceFull(this.contentEdits.pages, snapshots.map((b) => b.contentEdits ?? []));
       spliceFull(this.nativeText.pages, snapshots.map((b) => b.nativeText ?? {}));
+      spliceFull(this.hocrSource.pages, snapshots.map((b) => b.hocrSource ?? null));
       spliceFull(this.fillShapes.pages, snapshots.map((b) => b.fillShapes ?? null));
+      spliceFull(this.truth.pages, snapshots.map((b) => b.truth ?? null));
       spliceFull(this.vis, snapshots.map((b) => b.vis));
       spliceFull(this.ocrTiming, snapshots.map((b) => b.ocrTiming));
       spliceFull(this.convertPageWarn, snapshots.map((b) => b.convertPageWarn));
@@ -1123,6 +1220,7 @@ export class ScribeDoc {
    * @returns {boolean} Whether any page was rotated (so a caller can skip a redundant rebuild).
    */
   rotatePages(indices, deltaDeg) {
+    if (this._seeded) { console.warn('Page edit ignored: the document has not loaded yet.'); return false; }
     const targets = [...new Set(indices)].filter((n) => this.pageMetrics[n]);
     if (targets.length === 0) return false;
     this.history.record(() => {
@@ -1242,10 +1340,64 @@ export class ScribeDoc {
   get canRedo() { return this.docHistory.canRedo; }
 
   /**
+   * The loading state of a document opened for on-demand loading.
+   * It is `'seeded'` while only its pages are open, `'hydrating'` while the rest of it loads, and `'hydrated'` once it is whole.
+   * A document opened whole is `'hydrated'` throughout.
+   * @returns {'seeded'|'hydrating'|'hydrated'}
+   */
+  get hydrationState() {
+    if (!this._seeded) return 'hydrated';
+    return this._seeded.run ? 'hydrating' : 'seeded';
+  }
+
+  /**
+   * Whether a text extraction or an on-demand load is running on this document's workers.
+   * Shrinking or suspending its worker pool while this is true would cut that work short.
+   * A seeded document has nothing running, although its text is still pending.
+   * @returns {boolean}
+   */
+  get _extracting() {
+    return !!this._textReadySettle && this.hydrationState !== 'seeded';
+  }
+
+  /**
+   * Load the rest of a document that was opened for on-demand loading, then wait for its text.
+   * Every caller shares one load, and a load that failed is tried again on the next call.
+   * On a document opened whole this only waits for its text.
+   * @returns {Promise<boolean>} False when the load failed, or the document was closed or cleared before it finished.
+   */
+  async ensureHydrated() {
+    const seeded = this._seeded;
+    if (seeded) {
+      if (seeded.closed) return false;
+      if (!seeded.run) {
+        seeded.run = hydrateSeededImpl(this, seeded).catch((err) => {
+          if (!seeded.closed) {
+            if (seeded.onError) seeded.onError(err);
+            else this.errorHandler({ message: `The document could not be loaded: ${err instanceof Error ? err.message : err}` });
+          }
+          return false;
+        }).then((loaded) => {
+          if (!loaded) seeded.run = null;
+          return loaded;
+        });
+      }
+      if (!(await seeded.run)) return false;
+    }
+    await this.textReady;
+    return true;
+  }
+
+  /**
    * Reset all of this document's data and issue it a new id.
    * The returned promise waits only for the previous file's fonts to leave the workers.
    */
   async clear() {
+    // An on-demand load in flight ends without writing into the emptied document.
+    if (this._seeded) {
+      this._seeded.closed = true;
+      this._seeded = null;
+    }
     // Settle any pending deferred extraction so its waiters resolve rather than hang.
     this._textReadySettle?.();
     this._textReadySettle = null;
@@ -1259,8 +1411,11 @@ export class ScribeDoc {
     this.annotations.restored = false;
     this.contentEdits.pages.length = 0;
     this.nativeText.pages.length = 0;
+    this.hocrSource.head = {};
+    this.hocrSource.pages.length = 0;
     this.type3GlyphMappings.clear();
     this.fillShapes.pages.length = 0;
+    this.truth.pages.length = 0;
     this.assistantChats.chats.length = 0;
     this.redactions.terms.length = 0;
     this.redactions.matchCase = false;
@@ -1294,6 +1449,8 @@ export class ScribeDoc {
    * The document remains usable, and a later `importFiles` spawns a fresh pool.
    */
   async close() {
+    // The PDF an on-demand load reads is released below, so stop a load in flight from writing and keep later ones from starting.
+    if (this._seeded) this._seeded.closed = true;
     // In-flight extraction jobs die with the worker pool below and never settle `textReady`, so settle it now to let waiters proceed rather than hang.
     this._textReadySettle?.();
     this._textReadySettle = null;
@@ -1343,6 +1500,7 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof addHighlightsImpl>}
    */
   addHighlights(highlights) {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     return addHighlightsImpl(this, highlights);
   }
 
@@ -1356,11 +1514,22 @@ export class ScribeDoc {
   }
 
   /**
+   * Resolve a document address against the active layer.
+   * @param {string} uri
+   * @returns {?ReturnType<typeof resolveDocAddressImpl>} Null when `uri` is not an address.
+   */
+  resolveDocAddress(uri) {
+    const address = parseDocAddress(uri);
+    return address ? resolveDocAddressImpl(this.ocr.active || [], address) : null;
+  }
+
+  /**
    * Add FreeText (text label) annotations at fixed page positions.
    * @param {Parameters<typeof addFreeTextImpl>[1]} annotations
    * @returns {ReturnType<typeof addFreeTextImpl>}
    */
   addFreeText(annotations) {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     return addFreeTextImpl(this, annotations);
   }
 
@@ -1372,6 +1541,11 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof setFormValueImpl>}
    */
   setFormValue(name, value) {
+    // Before the load, the value reaches the widgets read so far and the load sets it on the rest.
+    // With no widget read, there is no prior value for the undo to restore.
+    if (this._seeded && !this.annotations.pages.some((rows) => (rows || []).some((row) => row.type === 'field' && row.name === name))) {
+      throw new Error('The document has not loaded yet, and no widget of this form field has been read. Await ensureHydrated() first.');
+    }
     return setFormValueImpl(this, name, value);
   }
 
@@ -1429,6 +1603,7 @@ export class ScribeDoc {
    * Remove all highlights previously added by `addHighlights`.
    */
   clearHighlights() {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     clearHighlightsImpl(this);
   }
 
@@ -1438,6 +1613,7 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof addShapesImpl>}
    */
   addShapes(shapes) {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     return addShapesImpl(this, shapes);
   }
 
@@ -1445,6 +1621,7 @@ export class ScribeDoc {
    * Remove all shape annotations previously added by `addShapes`.
    */
   clearShapes() {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     clearShapesImpl(this);
   }
 
@@ -1454,6 +1631,7 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof addTextAnnotsImpl>}
    */
   addTextAnnots(textAnnots) {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     return addTextAnnotsImpl(this, textAnnots);
   }
 
@@ -1461,6 +1639,7 @@ export class ScribeDoc {
    * Remove all freestanding /Text annotations previously added by `addTextAnnots`.
    */
   clearTextAnnots() {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     clearTextAnnotsImpl(this);
   }
 
@@ -1471,6 +1650,7 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof addRedactionsImpl>}
    */
   addRedactions(redactions) {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     return addRedactionsImpl(this, redactions);
   }
 
@@ -1479,6 +1659,7 @@ export class ScribeDoc {
    * @param {Parameters<typeof removeRedactionsImpl>[1]} [filter]
    */
   removeRedactions(filter) {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     removeRedactionsImpl(this, filter);
   }
 
@@ -1488,6 +1669,7 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof addLinksImpl>}
    */
   addLinks(links) {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     return addLinksImpl(this, links);
   }
 
@@ -1496,6 +1678,7 @@ export class ScribeDoc {
    * @param {Parameters<typeof removeLinksImpl>[1]} [filter]
    */
   removeLinks(filter) {
+    if (this._seeded) throw new Error('The document has not loaded yet, so this call cannot annotate it. Await ensureHydrated() first.');
     removeLinksImpl(this, filter);
   }
 
@@ -1508,6 +1691,8 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof deleteTextLinesImpl>}
    */
   deleteTextLines(lines, label) {
+    // Lines taken before the load are replaced by it, so the edit is refused rather than deferred until the load finishes.
+    if (this._seeded) return Promise.reject(new Error('The document has not loaded yet, so its text cannot be edited. Await ensureHydrated() first.'));
     return deleteTextLinesImpl(this, lines, label);
   }
 
@@ -1521,7 +1706,88 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof replaceTextLineImpl>}
    */
   replaceTextLine(line, newText, opts) {
+    // See `deleteTextLines`.
+    if (this._seeded) return Promise.reject(new Error('The document has not loaded yet, so its text cannot be edited. Await ensureHydrated() first.'));
     return replaceTextLineImpl(this, line, newText, opts);
+  }
+
+  /**
+   * Run `fn`, which edits recognized words or paragraph roles on `pages` in place, and record the change as one step on the undo timeline.
+   * Undo restores each page's paragraphs and their roles, its lines, and its words with their text, boxes, styles and style runs.
+   * `fn` must be synchronous: the step is captured when it returns.
+   * @template T
+   * @param {Array<number|OcrPage>} pages - The pages `fn` edits, as indices or page objects of the active layer.
+   * @param {string} label - Description of the step for the undo timeline.
+   * @param {() => T} fn
+   * @returns {T} `fn`'s return value.
+   */
+  editWords(pages, label, fn) {
+    // The words on hand before an on-demand load are replaced when it finishes, and an edit to them would go with them.
+    if (this._seeded) { console.warn('Word edit ignored: the document has not loaded yet.'); return /** @type {T} */ (undefined); }
+    const pageObjs = pages.map((p) => (typeof p === 'number' ? this.ocr.active?.[p] : p)).filter((p) => !!p);
+    const ns = pageObjs.map((p) => p.n);
+    // Lines, words and paragraphs are kept by reference and only their fields copied, so outside references, such as the viewer's word objects and each line's `par`, stay valid across an undo.
+    const capture = () => pageObjs.map((page) => ({
+      pars: page.pars.map((par) => ({
+        par, type: par.type, headingLevel: par.headingLevel, marker: par.marker,
+      })),
+      lines: page.lines.map((line) => ({
+        line,
+        bbox: { ...line.bbox },
+        baseline: line.baseline.slice(),
+        words: line.words.map((word) => ({
+          word,
+          text: word.text,
+          conf: word.conf,
+          readings: word.readings,
+          styleRuns: word.styleRuns,
+          chars: word.chars,
+          bbox: { ...word.bbox },
+          style: { ...word.style },
+          lang: word.lang,
+          visualCoords: word.visualCoords,
+          compTruth: word.compTruth,
+          matchTruth: word.matchTruth,
+        })),
+      })),
+    }));
+    /** @param {ReturnType<typeof capture>} snap */
+    const apply = (snap) => () => {
+      pageObjs.forEach((page, i) => {
+        page.pars.splice(0, page.pars.length, ...snap[i].pars.map((p) => p.par));
+        for (const p of snap[i].pars) Object.assign(p.par, { type: p.type, headingLevel: p.headingLevel, marker: p.marker });
+        page.lines.splice(0, page.lines.length, ...snap[i].lines.map((l) => l.line));
+        for (const l of snap[i].lines) {
+          l.line.bbox = { ...l.bbox };
+          l.line.baseline = l.baseline.slice();
+          l.line.words.splice(0, l.line.words.length, ...l.words.map((w) => w.word));
+          for (const w of l.words) {
+            Object.assign(w.word, {
+              text: w.text,
+              conf: w.conf,
+              readings: w.readings,
+              styleRuns: w.styleRuns,
+              chars: w.chars,
+              bbox: { ...w.bbox },
+              style: { ...w.style },
+              lang: w.lang,
+              visualCoords: w.visualCoords,
+              compTruth: w.compTruth,
+              matchTruth: w.matchTruth,
+              line: l.line,
+            });
+          }
+        }
+      });
+      return ns.slice();
+    };
+    const before = capture();
+    const result = fn();
+    const after = capture();
+    this.docHistory.record({
+      surface: 'words', label, undo: apply(before), redo: apply(after),
+    });
+    return result;
   }
 
   /**
@@ -1530,6 +1796,7 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof deleteImagesImpl>}
    */
   deleteImages(items) {
+    if (this._seeded) { console.warn('Graphics edit ignored: the document has not loaded yet.'); return null; }
     return deleteImagesImpl(this, items);
   }
 
@@ -1539,6 +1806,7 @@ export class ScribeDoc {
    * @returns {ReturnType<typeof deleteGraphicsImpl>}
    */
   deleteGraphics(items) {
+    if (this._seeded) { console.warn('Graphics edit ignored: the document has not loaded yet.'); return null; }
     return deleteGraphicsImpl(this, items);
   }
 
@@ -1614,6 +1882,19 @@ export class ScribeDoc {
    */
   insertParsedPage(n, page, options) {
     return insertParsedPageImpl(this, n, page, options);
+  }
+
+  /**
+   * Find the text changes between this document and another.
+   * Curly quotes, dashes and hyphens always compare equal to their ASCII forms, and ligatures to their letters.
+   * @param {ScribeDoc} other
+   * @param {import('../textDiff.js').TextDiffOptions} [options]
+   * @returns {Promise<import('../textDiff.js').TextDiff>}
+   */
+  async diffText(other, options) {
+    const loaded = await Promise.all([this.ensureHydrated(), other.ensureHydrated()]);
+    if (loaded.includes(false)) throw new Error('A document could not be loaded, so the two were not compared.');
+    return diffDocText(this.ocr.active || [], other.ocr.active || [], options);
   }
 
   /**
@@ -1709,6 +1990,21 @@ export class ScribeDoc {
    */
   getMetadata() {
     return getMetadataImpl(this);
+  }
+
+  /**
+   * The PDF's own annotations on page `n`, lifted from the file without a text parse.
+   * Coordinates are in the page's pixel space at the dpi the text parse uses.
+   * A page not backed by a PDF has none.
+   * @param {number} n
+   * @returns {Promise<Array<Annotation>>}
+   */
+  async liftPdfAnnotations(n) {
+    const dims = this.images.pdfDims300[n];
+    const pm = this.pageMetrics[n];
+    if (!dims || !pm) return [];
+    const scheduler = await this.images.resolveSource(pm).getScheduler();
+    return scheduler.parsePdfPageAnnotations({ pageIndex: pm.sourcePageN ?? n, dpi: 300 * Math.min(dims.width, 3500) / dims.width });
   }
 
   /**

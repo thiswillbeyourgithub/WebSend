@@ -1,6 +1,6 @@
 {
   "name": "scribe.js-ocr",
-  "version": "0.17.0",
+  "version": "0.18.3",
   "description": "High-quality OCR and text extraction for images and PDFs.",
   "main": "scribe.js",
   "directories": {
@@ -28,8 +28,11 @@
     "start": "node tests/scripts/server.js",
     "build": "vite build",
     "build:electron": "vite build --mode electron",
+    "build:vscode": "vite build --mode vscode",
+    "watch:vscode": "vite build --mode vscode --watch",
     "preview": "vite preview",
     "smoke:dist": "node tests/smoke/distSmoke.mjs",
+    "smoke:vscode": "node tests/smoke/vscodeSmoke.mjs",
     "stop": "curl http://localhost:3031/shutdown",
     "test": "npm run test:module",
     "test:module": "npm run test:module:node && npm run test:module:browser",
@@ -54,7 +57,7 @@
   },
   "homepage": "https://github.com/scribeocr/scribe.js#readme",
   "dependencies": {
-    "@scribe.js/canvas": "^0.1.97-scribe.7",
+    "@scribe.js/canvas": "0.1.97-scribe.8",
     "commander": "^11.1.0"
   },
   "overrides": {

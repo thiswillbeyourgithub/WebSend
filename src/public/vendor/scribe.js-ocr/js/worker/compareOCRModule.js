@@ -1,6 +1,6 @@
 // Disable linter rule.  Many async functions in this files draw on the canvas (a side effect) so need to be run one at a time.
 
-import ocr from '../objects/ocrObjects.js';
+import ocr, { bboxToPageSpace } from '../objects/ocrObjects.js';
 import { calcLineFontSize, calcWordFontSize, calcWordMetrics } from '../utils/fontUtils.js';
 
 import { FontCont } from '../containers/fontContainer.js';
@@ -55,6 +55,8 @@ export async function drawWordActual(words, imageBinaryBit, angle) {
   // We crop to the dimensions of the font (fontAsc and fontDesc) rather than the image bounding box.
   const height = Math.round(fontAsc - fontDesc);
   const width = Math.round(wordBoxUnion.right - wordBoxUnion.left + 1);
+
+  if (!(width >= 1) || !(height >= 1)) return null;
 
   const cropY = linebox.bottom + baseline[1] - fontAsc - 1;
   const cropYAdj = cropY + angleAdjLine.y;
@@ -232,9 +234,11 @@ export async function evalWords({
   const baselineA = wordsA[0].line.baseline;
 
   // Draw the actual words (from the user-provided image)
+  const drawn = await drawWordActual([...wordsA, ...wordsB], binaryImageBit, angle);
+  if (!drawn) return { metricA: 1, metricB: 1, debug: null };
   const {
     canvas, cropY, width, height,
-  } = await drawWordActual([...wordsA, ...wordsB], binaryImageBit, angle);
+  } = drawn;
 
   const ctx = /** @type {OffscreenCanvasRenderingContext2D} */ (canvas.getContext('2d'));
 
@@ -458,6 +462,23 @@ async function penalizeWord(wordObjs) {
 }
 
 /**
+ * The core of a word's box for the overlap tests, in the page's frame.
+ * @param {OcrWord} word
+ * @param {number} orientation - the orientation of the word's line (0-3).
+ * @param {?dims} pageDims
+ * @returns {bbox}
+ */
+const coreBox = (word, orientation, pageDims) => {
+  const box = word.bbox;
+  const trim = Math.round((box.bottom - box.top) * (word.visualCoords ? 0.1 : 0.25));
+  // Trimming the left and right as well would hide legitimate one-to-many relationships.
+  const core = {
+    left: box.left, top: box.top + trim, right: box.right, bottom: box.bottom - trim,
+  };
+  return orientation && pageDims ? bboxToPageSpace(core, orientation, pageDims) : core;
+};
+
+/**
  * Checks words in pageA against words in pageB.
  * @param {object} params
  * @param {OcrPage} params.pageA
@@ -467,7 +488,7 @@ async function penalizeWord(wordObjs) {
  * @param {object} params.options
  * @param {("stats"|"comb")} [params.options.mode='stats'] - If `mode = 'stats'` stats quantifying the number of matches/mismatches are returned.
  *    If `mode = 'comb'` a new version of `pageA`, with text and confidence metrics informed by comparisons with pageB, is created.
- *    The losing reading of each conflict whose words align one-to-one or two-to-one is kept as an `alt` of the surviving words, with `source` set to its page's `textSource`.
+ *    The losing reading of each conflict whose words align one-to-one or two-to-one is kept in the first surviving word's `readings`.
  * @param {boolean} [params.options.editConf] - Whether confidence metrics should be updated when `mode = 'stats'`,
  *    rather than simply setting `compTruth`/`matchTruth`. Enabled when using recognition to update confidence metrics, but not when comparing to ground truth.
  * @param {boolean} [params.options.useBboxB] - Use bounding boxes from `pageB` in combined output.
@@ -563,19 +584,66 @@ export async function compareOCRPageImp({
     return t;
   };
 
+  /** @param {import('../objects/ocrObjects.js').Reading} a @param {import('../objects/ocrObjects.js').Reading} b */
+  const sameReading = (a, b) => a.source === b.source && a.text === b.text && (a.span || 1) === (b.span || 1);
+  /**
+   * The list with its ranks renumbered so that no source has two rank-1 readings.
+   * The first entry is taken as the word's own reading.
+   * @param {Array<import('../objects/ocrObjects.js').Reading>} readings
+   */
+  const ranked = (readings) => {
+    /** @type {Set<string>} */
+    const firsts = new Set();
+    /** @type {Map<string, Array<import('../objects/ocrObjects.js').Reading>>} */
+    const others = new Map();
+    // Two pages of one engine share a source name, so the other page's reading can arrive at rank 1 beside the word's own.
+    readings.forEach((r, i) => {
+      if (i === 0 || ((r.rank || 1) === 1 && !firsts.has(r.source))) firsts.add(r.source);
+      else others.set(r.source, [...(others.get(r.source) || []), r]);
+    });
+    /** @type {Map<import('../objects/ocrObjects.js').Reading, number>} */
+    const rankOf = new Map();
+    for (const list of others.values()) list.slice().sort((a, b) => b.conf - a.conf).forEach((r, i) => rankOf.set(r, i + 2));
+    return readings.map((r, i) => {
+      if (i === 0) {
+        if (!r.rank) return r;
+        const own = { ...r };
+        delete own.rank;
+        return own;
+      }
+      return rankOf.has(r) && rankOf.get(r) !== r.rank ? { ...r, rank: rankOf.get(r) } : r;
+    });
+  };
+  /** @param {Array<import('../objects/ocrObjects.js').Reading>|undefined} readings @param {import('../objects/ocrObjects.js').Reading} reading */
+  const addReading = (readings, reading) => {
+    const list = readings || [];
+    return ranked(list.some((r) => sameReading(r, reading)) ? list : [...list, reading]);
+  };
+  /**
+   * The list with its own reading first.
+   * If the list already holds that reading, its entry goes first in place of `own`.
+   * @param {Array<import('../objects/ocrObjects.js').Reading>|undefined} readings @param {import('../objects/ocrObjects.js').Reading} own
+   */
+  const ownFirst = (readings, own) => {
+    const list = readings || [];
+    return ranked([list.find((r) => sameReading(r, own)) || own, ...list.filter((r) => !sameReading(r, own))]);
+  };
+
   // TODO: This assumes that the lines are in a specific order, which may not always be the case.
   //    Add a sorting step or otherwise make more robust.
-  // TODO: Does this need to consider rotation?  It does not do so at present.
   for (let i = 0; i < pageAInt.lines.length; i++) {
     const lineA = pageAInt.lines[i];
-    const lineBoxA = lineA.bbox;
+    const orientA = lineA.orientation || 0;
+    const lineBoxA = orientA && pageAInt.dims ? bboxToPageSpace(lineA.bbox, orientA, pageAInt.dims) : lineA.bbox;
 
     let lineWordsEditedNew = 0;
     let lineBReplace = null;
 
     for (let j = 0; j < pageB.lines.length; j++) {
       const lineB = pageB.lines[j];
-      const lineBoxB = lineB.bbox;
+      const orientB = lineB.orientation || 0;
+      const lineBoxB = orientB && pageB.dims ? bboxToPageSpace(lineB.bbox, orientB, pageB.dims) : lineB.bbox;
+      const turned = orientA !== 0 || orientB !== 0;
 
       // If top of line A is below bottom of line B, move to next line B
       if (lineBoxA.top > lineBoxB.bottom) {
@@ -585,6 +653,11 @@ export async function compareOCRPageImp({
         // If top of line B is below bottom of line A, move to next line A
         // (We assume no match is possible for any B)
       } else if (lineBoxB.top > lineBoxA.bottom) {
+        continue;
+      } else if (turned && (lineBoxA.left > lineBoxB.right || lineBoxB.left > lineBoxA.right)) {
+        continue;
+      } else if (mode === 'comb' && orientA !== orientB) {
+        // The merge reads the words' own boxes, which share a frame only when the two lines have the same orientation.
         continue;
 
         // Otherwise, there is possible overlap
@@ -607,47 +680,16 @@ export async function compareOCRPageImp({
           }
 
           const wordBoxA = wordA.bbox;
-
-          // Remove 10% from top/bottom of bounding box
-          // This prevents small overlapping (around the edges) from triggering a comparison.
-          // Nothing should be removed from left/right, as this would prevent legitimate one-to-many
-          // relationships from being identified.
-
-          const wordBoxAHeight = wordBoxA.bottom - wordBoxA.top;
-
-          const wordBoxACore = JSON.parse(JSON.stringify(wordBoxA));
-
-          if (wordA.visualCoords) {
-            wordBoxACore.top = wordBoxA.top + Math.round(wordBoxAHeight * 0.1);
-            wordBoxACore.bottom = wordBoxA.bottom - Math.round(wordBoxAHeight * 0.1);
-          } else {
-            wordBoxACore.top = wordBoxA.top + Math.round(wordBoxAHeight * 0.25);
-            wordBoxACore.bottom = wordBoxA.bottom - Math.round(wordBoxAHeight * 0.25);
-          }
+          const wordBoxACore = coreBox(wordA, orientA, pageAInt.dims);
 
           for (let l = minWordB; l < lineB.words.length; l++) {
             const wordB = lineB.words[l];
             const wordBoxB = wordB.bbox;
-
-            // Remove 10% from top/bottom of bounding box
-            // This prevents small overlapping (around the edges) from triggering a comparison.
-            // Nothing should be removed from left/right, as this would prevent legitimate one-to-many
-            // relationships from being identified.
-            const wordBoxBHeight = wordBoxB.bottom - wordBoxB.top;
-
-            const wordBoxBCore = JSON.parse(JSON.stringify(wordBoxB));
-
-            if (wordB.visualCoords) {
-              wordBoxBCore.top = wordBoxB.top + Math.round(wordBoxBHeight * 0.1);
-              wordBoxBCore.bottom = wordBoxB.bottom - Math.round(wordBoxBHeight * 0.1);
-            } else {
-              wordBoxBCore.top = wordBoxB.top + Math.round(wordBoxBHeight * 0.25);
-              wordBoxBCore.bottom = wordBoxB.bottom - Math.round(wordBoxBHeight * 0.25);
-            }
+            const wordBoxBCore = coreBox(wordB, orientB, pageB.dims);
 
             // If left of word A is past right of word B, move to next word B
             if (wordBoxACore.left > wordBoxBCore.right) {
-              minWordB += 1;
+              if (!turned) minWordB += 1;
               continue;
 
               // If left of word B is past right of word A, move to next word B
@@ -677,7 +719,16 @@ export async function compareOCRPageImp({
               if (wordTextA === wordTextB) {
                 wordA.compTruth = true;
                 wordA.matchTruth = true;
-                if (mode === 'comb') wordA.conf = 100;
+                if (mode === 'comb') {
+                  wordA.conf = 100;
+                  // An agreed word gets no list, but a list either word already carries is kept complete with both pages' own readings.
+                  if (wordA.readings || wordB.readings) {
+                    const own = { source: ocr.readingSource(pageA), text: wordA.text, conf: confOrig.get(wordA.id) ?? wordA.conf };
+                    let readings = ownFirst(wordA.readings, own);
+                    for (const r of wordB.readings || []) readings = addReading(readings, r);
+                    wordA.readings = addReading(readings, { source: ocr.readingSource(pageB), text: wordB.text, conf: wordB.conf });
+                  }
+                }
                 hocrACorrect[wordA.id] = 1;
                 hocrBCorrect[wordB.id] = 1;
                 if (mode === 'comb' && useBboxB) {
@@ -893,18 +944,23 @@ export async function compareOCRPageImp({
                   }
                 }
 
+                const sourceWon = ocr.readingSource(winner === 'lstm' ? pageB : pageA);
+                const sourceLost = ocr.readingSource(winner === 'lstm' ? pageA : pageB);
                 const lostConfs = losers.map((x) => (winner === 'lstm' ? (confOrig.get(x.id) ?? 0) : x.conf));
-                const alt = [...(survivors[0].alt || []), {
-                  source: (winner === 'lstm' ? pageA.textSource : pageB.textSource) || undefined,
-                  text: lostText,
-                  conf: Math.round(lostConfs.reduce((a, b) => a + b, 0) / lostConfs.length),
-                  span: survivors.length,
-                }];
-                // A reading that covers only part of the dropped range has no word left to attach to.
+                /** @param {import('../objects/ocrObjects.js').Reading} r */
+                const spanned = (r) => { const rest = { ...r }; delete rest.span; return survivors.length > 1 ? { ...rest, span: survivors.length } : rest; };
+                // The dropped range's readings move over first, so a won word's own entry is found among them rather than rebuilt.
+                // A reading that covered only part of the dropped range has no word left to attach to.
                 const rangeDropped = winner === 'lstm' && !oneToOne ? rangeA : rangeB;
-                for (const a of rangeDropped[0].alt || []) if (a.span === rangeDropped.length) alt.push({ ...a, span: survivors.length });
-                const survivorsText = survivors.map((x) => x.text).join(' ');
-                survivors[0].alt = alt.filter((a) => !(a.span === survivors.length && a.text === survivorsText)).sort((a, b) => b.conf - a.conf);
+                for (const r of rangeDropped[0].readings || []) if ((r.span || 1) === rangeDropped.length) survivors[0].readings = addReading(survivors[0].readings, spanned(r));
+                // A survivor's `conf` was overwritten above, so a fresh own reading takes the confidence of the word that reading came from.
+                const wonWords = winner === 'lstm' ? (oneToOne ? [wordB] : wordsBArr) : rangeA;
+                // A later survivor gets a list only where it already has one, since the losing reading on the first survivor spans it.
+                survivors.forEach((s, n) => {
+                  if (n > 0 && !s.readings) return;
+                  s.readings = ownFirst(s.readings, { source: sourceWon, text: s.text, conf: winner === 'lstm' ? wonWords[n].conf : (confOrig.get(s.id) ?? s.conf) });
+                });
+                survivors[0].readings = addReading(survivors[0].readings, spanned({ source: sourceLost, text: lostText, conf: Math.round(lostConfs.reduce((a, b) => a + b, 0) / lostConfs.length) }));
 
                 if (winner === 'lstm' && !oneToOne) break;
               }
@@ -1027,6 +1083,18 @@ export async function compareOCRPageImp({
     }
   }
 
+  const lineBoxesB = pageB.lines.map((l) => (l.orientation && pageB.dims ? bboxToPageSpace(l.bbox, l.orientation, pageB.dims) : l.bbox));
+  let extraInText = 0;
+  let extraOutsideText = 0;
+  for (const line of pageAInt.lines) {
+    for (const word of line.words) {
+      if (!hocrAAll[word.id] || hocrAOverlap[word.id]) continue;
+      const core = coreBox(word, line.orientation || 0, pageAInt.dims);
+      if (lineBoxesB.some((b) => !(core.top > b.bottom || b.top > core.bottom || core.left > b.right || b.left > core.right))) extraInText++;
+      else extraOutsideText++;
+    }
+  }
+
   /** @type {EvalMetrics} */
   const metricsRet = {
     total: totalCountB,
@@ -1034,6 +1102,8 @@ export async function compareOCRPageImp({
     incorrect: incorrectCount,
     missed: totalCountB - overlapCountB,
     extra: totalCountA - overlapCountA,
+    extraInText,
+    extraOutsideText,
     correctLowConf: correctCountLowConf,
     incorrectHighConf: incorrectCountHighConf,
   };
@@ -1071,7 +1141,9 @@ export async function checkWords(wordsA, binaryImage, imageRotated, pageMetricsO
   // Draw the actual words (from the user-provided image)
   const angle = imageRotated ? (pageMetricsObj.angle || 0) : 0;
   // const ctxViewArr = view ? [{ canvas: viewCanvas0, ctx: viewCtx0 }, { canvas: viewCanvas1, ctx: viewCtx1 }, { canvas: viewCanvas2, ctx: viewCtx2 }] : undefined;
-  const { canvas } = await drawWordActual(wordsA, binaryImage, angle);
+  const drawn = await drawWordActual(wordsA, binaryImage, angle);
+  if (!drawn) return { match: false };
+  const { canvas } = drawn;
 
   const extraConfig = {
     lstm: true,

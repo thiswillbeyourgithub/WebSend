@@ -489,7 +489,7 @@ All client-side libraries are vendored directly in the repository (no CDN at run
 | [qrcode.js](https://github.com/soldair/node-qrcode) | 1.5.4 | MIT | QR code generation |
 | [jsQR](https://github.com/cozmo/jsQR) | 1.4.0 | Apache-2.0 | QR code scanning |
 | [client-zip](https://github.com/Touffy/client-zip) | 2.5.1 | MIT | ZIP export |
-| [scribe.js-ocr](https://github.com/scribeocr/scribe.js) | 0.17.0 | AGPL-3.0 | OCR engine (preloaded in background; bundles Tesseract WASM and its own PDF renderer) |
+| [scribe.js-ocr](https://github.com/scribeocr/scribe.js) | 0.18.3 | AGPL-3.0 | OCR engine (preloaded in background; bundles Tesseract WASM and its own PDF renderer) |
 | [Tesseract trained data](https://github.com/tesseract-ocr/tessdata) | — | Apache-2.0 | `eng` + `fra` language models, served locally |
 | [eruda](https://github.com/liriliri/eruda) | 3.4.3 | MIT | Mobile devtools console (on-demand) |
 | [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) | 5.3.0 | OFL-1.1 | UI font (variable woff2, Latin + Latin Extended, via `@fontsource-variable`) |

@@ -22,6 +22,14 @@ export async function parsePdfPage(args) {
 }
 
 /**
+ * A page's own annotations, lifted without its text.
+ * @param {{ pageIndex: number, dpi: number }} args
+ */
+export async function parsePdfPageAnnotations(args) {
+  return core.parsePageAnnotations(args);
+}
+
+/**
  * Render a single page to an image data URL, a JPEG/WebP blob, or a transferable ImageBitmap.
  * @param {{ pageIndex: number, colorMode: string, dpi?: number, targetWidth?: number, outputFormat?: 'png'|'jpeg'|'webp'|'bitmap', quality?: number,
  * edits?: ?RenderEdits }} args
@@ -76,6 +84,14 @@ export async function getPdfEmbeddedFileBytes(args) {
 }
 
 /**
+ * Set the byte budget of this worker's decoded-image cache.
+ * @param {{ bytes: number }} args
+ */
+export async function setImageCacheBudget({ bytes }) {
+  return core.setImageCacheBudget(bytes);
+}
+
+/**
  * Release this worker's loaded PDF and its `_pdf_d${docId}_*` fonts.
  */
 export async function unloadPdf() {
@@ -96,6 +112,7 @@ if (parentPort) {
     ({
       loadPdfForParsing,
       parsePdfPage,
+      parsePdfPageAnnotations,
       renderPdfPage,
       getPdfFontBytes,
       getPdfType3GlyphHashes,
@@ -103,6 +120,7 @@ if (parentPort) {
       previewPdfTextEdit,
       applyPdfTextEdit,
       getPdfEmbeddedFileBytes,
+      setImageCacheBudget,
       unloadPdf,
     })[func](args)
       .then((/** @type {any} */ x) => {

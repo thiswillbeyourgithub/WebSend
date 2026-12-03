@@ -1,6 +1,135 @@
 import { OcrPar } from '../objects/ocrObjects.js';
 import { calcBboxUnion, quantile } from './miscUtils.js';
 
+// The hyphen a typesetter breaks a word with: a hyphen-minus, a Unicode hyphen or a soft hyphen after a letter or digit.
+const LINE_END_HYPHEN_RE = /[\p{L}\p{N}][-‐­]$/u;
+const LINE_END_DASH_RE = /[-\u2010\u2011\u2012\u2013\u2014\u00AD\u00AC]$/;
+const OPENERS_RE = /^[\p{Ps}\p{Pi}"'`*_§¶†‡•·]*$/u;
+const CLOSERS_RE = /^[\p{Pe}\p{Pf}"'`.,;:!?*_†‡]*$/u;
+const POSSESSIVE_RE = /^['\u2019]s?[\p{Pe}\p{Pf}"'.,;:!?]*$/u;
+const URL_LIKE_RE = /:\/\/|\bwww\.|[\w.]@[\w-]+\.|\.(com|org|net|gov|edu|mil|io|co|us|uk|de|fr|ca|au|info|biz)(\/|\b)|\.(pdf|html?|aspx?|php|jsp)\b|^https?\b|[\\/][^\\/]*[\\/]/i;
+const EXPLICIT_URL_RE = /^[\p{Ps}\p{Pi}"'<]*(?:https?:\/\/|www\.)/iu;
+const URL_CHARS_RE = /^[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]+$/;
+const URL_TRIM_RE = /^[\p{Ps}\p{Pi}"'<]+|[\p{Pe}\p{Pf}"'.,;:!?>]+$/gu;
+// Words that follow a suspended hyphen ("pre- and post-trial"), where the space belongs to the text.
+const COORDINATORS = new Set(['and', 'or', 'nor', 'to', 'versus', 'und', 'oder']);
+// Hyphenated words that are a different word from their closed form, as "re-sign" is from "resign".
+const HOMOGRAPH_RE = /^(?:re-(?:act|claim|coil|collect|count|cover|creat|dress|fin|form|fund|fus|lay|leas|mark|pair|pos|present|press|prov|sent|serv|sign|solv|sort|sound|stor|strain|tir|trac|treat)(?:e|es|ed|d|ing|s)?|re-creations?|re-laid|un-ioni[sz](?:e|es|ed|ing)|multi-ply|co-ops?)$/;
+const LETTERS_RE = /\p{L}+/gu;
+const HYPHENATED_PAIR_RE = /(\p{L}+)[-\u2010\u2011](?=(\p{L}+))/gu;
+
+/**
+ * Gets the letters on each side of a line-end hyphen and whether they have the shape of a word a typesetter broke.
+ * @param {string} last - The line's last word, with its hyphen.
+ * @param {string} first - The next line's first word.
+ * @returns {{left: string, right: string, breakShape: boolean}} The letters in lowercase, empty on a side where no letter touches the hyphen.
+ */
+function hyphenSides(last, first) {
+  const body = last.slice(0, -1);
+  const left = body.match(/\p{L}+$/u)?.[0] || '';
+  const right = first.match(/^\p{L}+/u)?.[0] || '';
+  const after = first.slice(right.length);
+  const breakShape = left.length >= 2 && right.length >= 2
+    && OPENERS_RE.test(body.slice(0, body.length - left.length)) && (CLOSERS_RE.test(after) || POSSESSIVE_RE.test(after))
+    && !URL_LIKE_RE.test(last) && !URL_LIKE_RE.test(first)
+    && ((right === right.toLowerCase() && right !== right.toUpperCase())
+      || (right === right.toUpperCase() && right !== right.toLowerCase() && left === left.toUpperCase() && left !== left.toLowerCase()));
+  return { left: left.toLowerCase(), right: right.toLowerCase(), breakShape };
+}
+
+/**
+ * Collects the evidence that decides how a line ending in a hyphen joins the next line.
+ * @param {Array<?OcrPage>} pages
+ * @returns {{words: Set<string>, pairs: Set<string>, urls: Set<string>, brokenWordsByPage: Map<number, Set<string>>}}
+ */
+export function lineEndEvidence(pages) {
+  /** @type {Set<string>} */
+  const words = new Set();
+  /** @type {Set<string>} */
+  const pairs = new Set();
+  /** @type {Set<string>} */
+  const urls = new Set();
+  for (const page of pages) {
+    if (!page) continue;
+    let afterDash = false;
+    for (const line of page.lines) {
+      const lineWords = line.words.filter((word) => !!word);
+      const endsInDash = lineWords.length > 0 && LINE_END_DASH_RE.test(lineWords[lineWords.length - 1].text);
+      for (let i = 0; i < lineWords.length; i++) {
+        // The word a line-end dash ends and the word after it are what the evidence decides, so they are not evidence themselves.
+        if ((i === 0 && afterDash) || (i === lineWords.length - 1 && endsInDash)) continue;
+        const text = lineWords[i].text.toLowerCase();
+        for (const match of text.matchAll(LETTERS_RE)) words.add(match[0]);
+        for (const match of text.matchAll(HYPHENATED_PAIR_RE)) pairs.add(`${match[1]}-${match[2]}`);
+        if (/:\/\/|www\./.test(text)) urls.add(lineWords[i].text.replace(URL_TRIM_RE, ''));
+      }
+      afterDash = endsInDash;
+    }
+  }
+
+  /** @type {Map<number, Set<string>>} */
+  const brokenWordsByPage = new Map();
+  for (const page of pages) {
+    if (!page) continue;
+    /** @type {Set<string>} */
+    const brokenWords = new Set();
+    // Every line end counts, in or out of a paragraph, so the evidence is the same before and after an export assigns paragraphs.
+    for (let h = 0; h < page.lines.length - 1; h++) {
+      const last = page.lines[h].words[page.lines[h].words.length - 1];
+      const first = page.lines[h + 1].words[0];
+      if (!last || !first || !LINE_END_HYPHEN_RE.test(last.text)) continue;
+      const { left, right, breakShape } = hyphenSides(last.text, first.text);
+      if (breakShape && words.has(left + right) && !pairs.has(`${left}-${right}`)) brokenWords.add(left + right);
+    }
+    if (brokenWords.size > 0) brokenWordsByPage.set(page.n, brokenWords);
+  }
+
+  return {
+    words, pairs, urls, brokenWordsByPage,
+  };
+}
+
+/**
+ * Decide how a line that ends in a hyphen joins the next line of its paragraph when a reflow export removes the line break.
+ * @param {{words: Array<?OcrWord>}} line
+ * @param {?{words: Array<?OcrWord>}} next - The next line of the same paragraph, or null at the paragraph's end.
+ * @param {ReturnType<typeof lineEndEvidence>} evidence
+ * @returns {{joinNext: boolean, dropHyphen: boolean}} Whether the next line's first word follows with no space, and whether the line's last word loses its hyphen.
+ */
+export function lineJoin(line, next, evidence) {
+  const none = { joinNext: false, dropHyphen: false };
+  if (!next) return none;
+  const last = line.words[line.words.length - 1];
+  const first = next.words[0];
+  if (!last || !first || !LINE_END_HYPHEN_RE.test(last.text)) return none;
+
+  const { left, right, breakShape } = hyphenSides(last.text, first.text);
+  const joined = left + right;
+  const pair = `${left}-${right}`;
+
+  // Other words broken on this page or the two beside it show a typesetter that breaks words here.
+  const pageN = last.line.page.n;
+  let brokenNearby = 0;
+  for (const n of [pageN - 1, pageN, pageN + 1]) {
+    for (const word of evidence.brokenWordsByPage.get(n) || []) if (word !== joined) brokenNearby++;
+  }
+
+  // A document prints both sides of a compound as words of their own, which tells a compound it also spells closed from a broken word.
+  if (breakShape && evidence.words.has(joined) && !evidence.pairs.has(pair) && !(evidence.words.has(left) && evidence.words.has(right))
+    && brokenNearby > 0 && !HOMOGRAPH_RE.test(pair)) return { joinNext: true, dropHyphen: true };
+
+  if (left && right && evidence.pairs.has(pair) && !COORDINATORS.has(first.text.replace(/[\p{P}\p{S}]+$/u, '').toLowerCase())) return { joinNext: true, dropHyphen: false };
+
+  if (EXPLICIT_URL_RE.test(last.text) && URL_CHARS_RE.test(first.text.replace(URL_TRIM_RE, ''))) {
+    // A typesetter that breaks words adds a hyphen where it splits a web address, so the address loses the hyphen where the document prints it whole elsewhere.
+    if (evidence.brokenWordsByPage.size > 0 && evidence.urls.has(last.text.slice(0, -1).replace(URL_TRIM_RE, '') + first.text.replace(URL_TRIM_RE, ''))) return { joinNext: true, dropHyphen: true };
+    // Where no word is broken nearby, the hyphen a web address wraps at is its own.
+    if (brokenNearby === 0) return { joinNext: true, dropHyphen: false };
+  }
+
+  return none;
+}
+
 /**
  * Assigns paragraphs based on our own heuristics.
  * This function assumes that the lines are already sorted according to their reading order,
@@ -186,14 +315,7 @@ export function assignParagraphs(page, angle) {
         lineLeftMedian, lineRightMedian, lineWidthMedian, lineSpaceMedian,
       } = expected;
 
-      // Note: `+1` is used to indicate some non-infinitesimal difference, as sometimes infinitesimal differences exist, which are effectively 0.
-
-      // Indented = starts right of median AND next line is less indented.
-      // Deliberately not compared to prev line: a body opener after a heading
-      // ("Opinion of the Court" → "Justice X delivered…") sits at the indent
-      // column without being right of the heading's left edge.
-      // Suppress on hanging-indent continuation (same left as prev, prev par's
-      // first line is less indented) — that's wrap text, not a new paragraph.
+      // `indented` does not require the line to start right of the previous line, because an indented first line after a centered heading usually starts left of the heading.
       const parInProgress = parArr[parArr.length - 1];
       const parFirstLineLeft = parLineIndices && parLineIndices.length > 0
         ? lineLeftArr[parLineIndices[0]] : null;
@@ -203,9 +325,6 @@ export function assignParagraphs(page, angle) {
         && Math.abs(lineLeftArr[h] - lineLeftArr[h - 1]) < (lineWidthMedian * 0.025)
         && parFirstLineLeft !== null
         && parFirstLineLeft < lineLeftArr[h] - (lineWidthMedian * 0.025);
-      // Catches the case `continuesPrevIndent` misses: a par whose own first
-      // line is already at the indent column wrapping to a second line at the
-      // same indent (CV entries, definitions).
       const continuesAtSameIndent = parInProgress
         && parInProgress.lines.length >= 1
         && parInProgress.lines[parInProgress.lines.length - 1] === page.lines[h - 1]
@@ -219,8 +338,7 @@ export function assignParagraphs(page, angle) {
 
       const centerAlignedPrev = parLineIndices && parLineIndices.map((x) => lineCenterArr[x]).every((x) => Math.abs(x - lineCenterArr[h - 1]) < (lineWidthMedian * 0.0125));
 
-      // Fully-justified text trivially shares a center too. Require width variance
-      // as evidence of real centering vs. shared-edge alignment.
+      // Fully justified text trivially shares a center too.
       let trulyCenterAlignedPrev = false;
       if (centerAlignedPrev && parLineIndices) {
         if (parLineIndices.length > 1) {

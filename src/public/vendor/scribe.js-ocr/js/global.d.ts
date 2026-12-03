@@ -68,6 +68,7 @@ declare global {
     // OCR objects
     type OcrPage = import("./objects/ocrObjects.js").OcrPage;
     type OcrLine = import("./objects/ocrObjects.js").OcrLine;
+    type OcrPar = import("./objects/ocrObjects.js").OcrPar;
     type OcrWord = import("./objects/ocrObjects.js").OcrWord;
     type OcrChar = import("./objects/ocrObjects.js").OcrChar;
 
@@ -166,6 +167,10 @@ declare global {
         incorrect: number;
         missed: number;
         extra: number;
+        /** The number of extra words that overlap a text line of the ground truth. */
+        extraInText?: number;
+        /** The number of extra words that overlap no text line of the ground truth. */
+        extraOutsideText?: number;
         correctLowConf: number;
         incorrectHighConf: number;
     };
@@ -674,8 +679,8 @@ declare global {
         /** Per-page index of the source page each slot shows, null before any page edit. */
         pageSourceIndices?: Array<number | null>;
         contentEdits?: ContentEdit[][];
-        /** Pre-rename key for `contentEdits`, read from sessions saved before 2026-08 and never written. */
-        textEdits?: ContentEdit[][];
+        editedAt?: number | null;
+        recognizedAt?: number | null;
         nativeText?: Array<Record<string, NativeTextWord>>;
         /** `[page, index]` positions in `doc.annotations.pages` of the `freetext` rows that are fill & sign typed text. */
         fillText?: Array<[number, number]>;
@@ -687,6 +692,66 @@ declare global {
         /** Characters recorded against Type 3 glyph outlines, as `[pathHash, text]` pairs. */
         type3GlyphMappings?: Array<[string, string]>;
         tableExport?: { excluded?: Record<string, true>; names?: Record<string, string> };
+        truth?: Array<TruthPageRecord | null>;
+        hocrSource?: { head: ?Array<string>; pages: Array<?HocrSourcePage> };
+        /** The segmented save's form of `hocrSource.head`. */
+        hocrSourceHead?: ?Array<string>;
+    };
+
+    /** One page's record of how the ground-truth process settled the page and its words. */
+    type TruthPageRecord = {
+        page: {
+            /** `excluded` when the page was taken out of the ground truth, otherwise `built`. */
+            status: 'built' | 'excluded';
+            /** Page-level verdicts and marks, such as `sideways` or `wholesale-disagreement`. */
+            attributes: Array<string>;
+            /** Why an excluded page was taken out. */
+            reason?: string;
+            /** How far the ground-truth process has taken the page: 1 combined its sources, 2 applied a combining strategy, 3 applied the judges' verdicts. */
+            process: number;
+            /** The run that last wrote the record. */
+            run: string;
+            /** The source whose words and boxes the combined layer keeps. */
+            base?: string;
+            /** Words each source read on the page. */
+            sources?: Record<string, number>;
+            /** Per pair of sources, `a|b`: the words both read, and how many they read the same way. */
+            agreement?: Record<string, { both: number; same: number }>;
+            /** The consensus function's counts for the page. */
+            stats?: Record<string, number>;
+            /** The page render the sources read: its image, pixel size and dpi. */
+            render?: { image: string; width: number; height: number; dpi: number } | null;
+            /** The combining strategy that last resolved the page. */
+            strategy?: string;
+        };
+        /**
+         * Keyed by word id: what settled the word, the kind of disagreement, the flags, and the verdict ids.
+         * `settledBy` is the strategy's decision class, `review` when a judge's verdict settled the word, or `none` while it is unsettled.
+         */
+        words: Record<string, { settledBy: string; reason?: string; class?: string; kind?: string; convention?: string; flags?: Array<string>; verdicts?: Array<string>; removed?: boolean }>;
+        /** Keyed by word id: the words no strategy and no judge could settle, with the reason. */
+        unresolved: Record<string, { reason: string; verdicts?: Array<string> }>;
+    };
+
+    /**
+     * One page's hOCR source markup.
+     * `template` is the page's inner markup with each line replaced by `\u0000L<id>\u0000`.
+     * A paragraph's open and close tags become `\u0000P<id>\u0000` and `\u0000/P<id>\u0000`.
+     * A carea's open and close tags become `\u0000C<index>\u0000` and `\u0000/C<index>\u0000`.
+     */
+    type HocrSourcePage = {
+        open: string;
+        close: string;
+        template: string;
+        careas: Array<{ open: string; close: string; lineIds: Array<string> }>;
+        pars: Record<string, { open: string; close: string; lineIds: Array<string> }>;
+        /**
+         * Each line's raw markup, keyed by line id.
+         * A dropped line never entered the page.
+         * It is re-emitted as uploaded.
+         * The other lines carry `fp`, their fingerprint as they left the importer, for telling an edited line from an untouched one.
+         */
+        lines: Record<string, { raw: string; dropped: boolean; fp?: string }>;
     };
 
     /**

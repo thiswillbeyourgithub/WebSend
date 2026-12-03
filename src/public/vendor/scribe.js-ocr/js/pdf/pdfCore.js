@@ -8,7 +8,7 @@ import { parseAttachments } from './parseAttachments.js';
 import { parseOutline } from './parseOutline.js';
 import ocr from '../objects/ocrObjects.js';
 import {
-  colorToRgb, executeRewrittenOperator, parseSinglePage, rgbToHex,
+  colorToRgb, executeRewrittenOperator, parseSinglePage, rgbToHex, liftPageAnnotations, pageGeometry,
 } from './parsePdfDoc.js';
 import { findXrefOffset, getPageObjects, parseXref } from './parsePdfUtils.js';
 import {
@@ -41,6 +41,9 @@ export class PdfCore {
   /** @type {?import('./parsePdfDoc.js').LinkDestInfo} */
   #linkDestInfo = null;
 
+  /** @type {?number} The decoded-image cache budget a host set, kept across reloads; null leaves the renderer's default. */
+  #imageCacheBudget = null;
+
   /**
    * Load PDF bytes and parse the document structure.
    * @param {Uint8Array | ArrayBuffer} pdfBytes
@@ -51,6 +54,7 @@ export class PdfCore {
     const xrefOffset = findXrefOffset(arr);
     const xrefEntries = parseXref(arr, xrefOffset);
     this.#objCache = new ObjectCache(arr, xrefEntries);
+    if (this.#imageCacheBudget !== null) this.#objCache.decodedImageCacheBudget = this.#imageCacheBudget;
     this.#pages = getPageObjects(this.#objCache);
     // Shared across parsePage calls so the lazily-built named-destination map is walked at most once per document.
     this.#linkDestInfo = { objNumToIndex: new Map(this.#pages.map((p, i) => [p.objNum, i])), pages: this.#pages, nameDests: null };
@@ -71,6 +75,15 @@ export class PdfCore {
   parsePage({ pageIndex, dpi }) {
     if (!this.#objCache || !this.#pages) throw new Error('PDF not loaded');
     return parseSinglePage(this.#pages[pageIndex], this.#objCache, pageIndex, dpi, undefined, this.#linkDestInfo ?? undefined);
+  }
+
+  /**
+   * @param {{ pageIndex: number, dpi: number }} args
+   */
+  parsePageAnnotations({ pageIndex, dpi }) {
+    if (!this.#objCache || !this.#pages) throw new Error('PDF not loaded');
+    const page = this.#pages[pageIndex];
+    return liftPageAnnotations(page, this.#objCache, pageIndex, pageGeometry(page, dpi), this.#linkDestInfo ?? undefined);
   }
 
   /**
@@ -747,6 +760,15 @@ export class PdfCore {
   }
 
   /**
+   * Set the decoded-image cache budget. A cache already over it shrinks on its next insertion.
+   * @param {number} bytes
+   */
+  setImageCacheBudget(bytes) {
+    this.#imageCacheBudget = bytes;
+    if (this.#objCache) this.#objCache.decodedImageCacheBudget = bytes;
+  }
+
+  /**
    * Release `_pdf_d${docId}_*` fonts (Node + browser registries) and clear the parsed document state.
    */
   async unload() {
@@ -762,6 +784,9 @@ export class PdfCore {
       imgCache.clear();
       this.#objCache.decodedImageCacheBytes = 0;
     }
+    for (const bitmap of this.#objCache.type3GlyphBitmapCache.values()) ca.closeDrawable(bitmap);
+    this.#objCache.type3GlyphBitmapCache.clear();
+    this.#objCache.type3GlyphBitmapCacheBytes = 0;
     this.#objCache = null;
     this.#pages = null;
     this.#linkDestInfo = null;

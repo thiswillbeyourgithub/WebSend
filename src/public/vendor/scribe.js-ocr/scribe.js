@@ -8,7 +8,7 @@ import { extractType3DistinctGlyphs } from './js/pdf/fonts/parsePdfFonts.js';
 import { writeHocr } from './js/export/writeHocr.js';
 import { writeText } from './js/export/writeText.js';
 import {
-  createTablesFromText, extractSingleTableContent, extractTextFromTables, tableChains, extractDocTableChains, tableChainName,
+  createTablesFromText, extractSingleTableContent, extractTextFromTables, tableChains, extractDocTableChains, tableChainName, tableRowTextGaps,
 } from './js/extractTables.js';
 import { loadBuiltInFontsRaw } from './js/fontContainerMain.js';
 import { GlobalFonts } from './js/containers/fontContainer.js';
@@ -19,6 +19,7 @@ import {
   calcBoxOverlap, countSubstringOccurrences, getRandomAlphanum, replaceSmartQuotes,
   saveAs,
 } from './js/utils/miscUtils.js';
+import { docAddressLabel, formatDocAddress, parseDocAddress } from './js/docAddress.js';
 import layout, { calcTableBbox } from './js/objects/layoutObjects.js';
 import ocr from './js/objects/ocrObjects.js';
 import { calcEvalStatsDoc } from './js/recognizeConvert.js';
@@ -74,7 +75,7 @@ const init = async (params) => {
  * @returns {Promise<ScribeDoc>}
  */
 const openDocument = async (files, options) => {
-  if (options && options.deferText) {
+  if (options && (options.deferText || options.seeded)) {
     // Not awaited: the render critical path needs neither the general worker pool nor the built-in fonts,
     // and the background extraction awaits the fonts it needs itself, so gating init here would only delay first paint.
     // It still starts now to be warm for later verbs.
@@ -340,12 +341,21 @@ class utils {
 
   static ocr = ocr;
 
+  // Document addresses
+  static parseDocAddress = parseDocAddress;
+
+  static formatDocAddress = formatDocAddress;
+
+  static docAddressLabel = docAddressLabel;
+
   // Layout utils
   static calcColumnBounds = calcColumnBounds;
 
   static calcTableBbox = calcTableBbox;
 
   static extractSingleTableContent = extractSingleTableContent;
+
+  static tableRowTextGaps = tableRowTextGaps;
 
   static detectTablesInPage = detectTablesInPage;
 

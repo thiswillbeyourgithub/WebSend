@@ -4,7 +4,7 @@ import {
   findXrefOffset, parseXref,
 } from '../parsePdfUtils.js';
 import {
-  extractDict, resolveIntValue, resolveNumValue, resolveArrayValue, resolveDictValue, decodePdfName,
+  extractDict, resolveIntValue, resolveNumValue, resolveArrayValue, resolveDictValue, decodePdfName, scopeDictKeys,
 } from '../pdfPrimitives.js';
 import { ObjectCache } from '../objectCache.js';
 import {
@@ -885,29 +885,8 @@ function parseGlyphStream(streamText) {
 export function parsePageFonts(pageObjText, objCache, type3GlyphMappings) {
   const fonts = new Map();
 
-  // Find Resources — may be inline or indirect reference
-  let resourcesText = pageObjText;
-  const resRefMatch = /\/Resources\s+(\d+)\s+\d+\s+R/.exec(pageObjText);
-  if (resRefMatch) {
-    const resObj = objCache.getObjectText(Number(resRefMatch[1]));
-    if (resObj) resourcesText = resObj;
-  }
-
-  // Find Font dictionary within Resources
-  const fontDictStart = resourcesText.indexOf('/Font');
-  if (fontDictStart === -1) return fonts;
-
-  let fontDictText;
-  const afterFont = resourcesText.substring(fontDictStart + 5).trim();
-  if (afterFont.startsWith('<<')) {
-    fontDictText = extractDict(resourcesText, fontDictStart + 5 + resourcesText.substring(fontDictStart + 5).indexOf('<<'));
-  } else {
-    const fontRefMatch = /^(\d+)\s+\d+\s+R/.exec(afterFont);
-    if (fontRefMatch) {
-      const fObj = objCache.getObjectText(Number(fontRefMatch[1]));
-      if (fObj) fontDictText = fObj;
-    }
-  }
+  const resourcesText = resolveDictValue(scopeDictKeys(pageObjText).keyText('Resources'), 'Resources', objCache);
+  const fontDictText = resourcesText && resolveDictValue(scopeDictKeys(resourcesText).keyText('Font'), 'Font', objCache);
   if (!fontDictText) return fonts;
 
   // Extract each font entry — indirect references (/F7 N 0 R) and inline dicts (/F7 << ... >>)
@@ -989,19 +968,19 @@ export function parsePageFonts(pageObjText, objCache, type3GlyphMappings) {
     // Type3 fonts may use /Name instead of /BaseFont
     // /BaseFont can be a name (/ArialMT) or a hex string (<feff0041...> = UTF-16BE)
     let baseNameMatch = /\/BaseFont\s*\/([^\s/<>[\]]+)/.exec(fontObj);
-    let baseNameHexMatch = !baseNameMatch && /\/BaseFont\s*<([0-9A-Fa-f]+)>/.exec(fontObj);
+    let baseNameHexMatch = !baseNameMatch && /\/BaseFont\s*<([0-9A-Fa-f\s]+)>/.exec(fontObj);
     if (!baseNameMatch && !baseNameHexMatch) {
       const bfRef = /\/BaseFont\s+(\d+)\s+\d+\s+R\b/.exec(fontObj);
       const bfBody = bfRef ? (objCache.getObjectText(Number(bfRef[1])) || '').trim() : '';
       baseNameMatch = /^\/([^\s/<>[\]]+)/.exec(bfBody);
-      baseNameHexMatch = !baseNameMatch && /^<([0-9A-Fa-f]+)>/.exec(bfBody);
+      baseNameHexMatch = !baseNameMatch && /^<([0-9A-Fa-f\s]+)>/.exec(bfBody);
     }
     const nameMatch = /\/Name\s*\/([^\s/<>[\]]+)/.exec(fontObj);
     let baseNameRaw;
     if (baseNameMatch) {
       baseNameRaw = baseNameMatch[1].replace(/^[A-Z]{6}\+/, '');
     } else if (baseNameHexMatch) {
-      const hex = baseNameHexMatch[1];
+      const hex = baseNameHexMatch[1].replace(/\s+/g, '');
       const bytes = [];
       for (let hi = 0; hi < hex.length; hi += 2) bytes.push(parseInt(hex.substring(hi, hi + 2), 16));
       // Check for UTF-16BE BOM (feff)
@@ -1794,7 +1773,9 @@ export function parsePageFonts(pageObjText, objCache, type3GlyphMappings) {
         const descentVal = resolveNumValue(fdText, 'Descent', objCache);
         // A descriptor declaring 0 states no metric at all, and taking it literally collapses every box built from it onto the baseline.
         if (ascentVal !== 0 && Math.abs(ascentVal) <= DESCRIPTOR_METRIC_MAX) ascent = ascentVal;
-        if (descentVal !== 0 && Math.abs(descentVal) <= DESCRIPTOR_METRIC_MAX) descent = descentVal;
+        // A descent is a depth below the baseline and the spec writes it negative; Skia's PDF writer and Aspose write the
+        // magnitude, which taken literally ends every box above the baseline.
+        if (descentVal !== 0 && Math.abs(descentVal) <= DESCRIPTOR_METRIC_MAX) descent = -Math.abs(descentVal);
 
         // Augment bold/italic/serif from font descriptor properties
         const fontFlags = resolveIntValue(fdText, 'Flags', objCache);
@@ -1854,7 +1835,7 @@ export function parsePageFonts(pageObjText, objCache, type3GlyphMappings) {
                   const subfamily = ((names.preferredSubfamily && names.preferredSubfamily.en)
                     || (names.fontSubfamily && names.fontSubfamily.en) || '').toLowerCase();
                   if (/italic|oblique/.test(subfamily) || /italic|oblique/i.test(baseName)) italic = true;
-                  if (/bold|black/.test(subfamily) || /bold|black/i.test(baseName)) bold = true;
+                  if (/bold|black/i.test(baseName)) bold = true;
                 }
               }
               let cidToGidMap = 'identity';
@@ -1894,8 +1875,10 @@ export function parsePageFonts(pageObjText, objCache, type3GlyphMappings) {
 
     // For Type0 CFF fonts, use CFF charset to enrich toUnicode or build validCIDs
     let validCIDs = null;
+    let cffSummary = null;
     if (type0Info && type0Info.fontFile) {
       const summary = parseCFFSummary(type0Info.fontFile);
+      cffSummary = summary;
       if (summary.ok) {
         if (summary.isCID) {
           // CID CFF: store valid CIDs for filtering in showHexString.
@@ -2117,7 +2100,9 @@ export function parsePageFonts(pageObjText, objCache, type3GlyphMappings) {
         const ascentVal = resolveNumValue(fdText, 'Ascent', objCache);
         const descentVal = resolveNumValue(fdText, 'Descent', objCache);
         if (ascentVal !== 0 && Math.abs(ascentVal) <= DESCRIPTOR_METRIC_MAX) ascent = ascentVal;
-        if (descentVal !== 0 && Math.abs(descentVal) <= DESCRIPTOR_METRIC_MAX) descent = descentVal;
+        // A descent is a depth below the baseline and the spec writes it negative; Skia's PDF writer and Aspose write the
+        // magnitude, which taken literally ends every box above the baseline.
+        if (descentVal !== 0 && Math.abs(descentVal) <= DESCRIPTOR_METRIC_MAX) descent = -Math.abs(descentVal);
 
         // Augment bold/italic/serif from font descriptor properties
         const fontFlags = resolveIntValue(fdText, 'Flags', objCache);
@@ -2291,6 +2276,7 @@ export function parsePageFonts(pageObjText, objCache, type3GlyphMappings) {
       if (type1Info?.fontFile) {
         try {
           const summary = parseCFFSummary(type1Info.fontFile);
+          cffSummary = summary;
           if (summary.ok && !summary.isCID && !summary.predefinedCharset) {
             const cffEnc = summary.cffEncoding?.encoding;
             if (Array.isArray(cffEnc)) {
@@ -2492,6 +2478,44 @@ export function parsePageFonts(pageObjText, objCache, type3GlyphMappings) {
       }
       // An all-equal sample is a monospace claim, not a scramble, and those fonts need the squeeze into their constant cell to render acceptably.
       widthsUnreliable = sampled >= 8 && anyFar && !allEqual;
+    }
+
+    // A bold face's name and descriptor can both leave out its weight, so the embedded program's own declaration adds bold.
+    // The declaration never clears bold, because many programs declare a bold face as "Regular".
+    const programFile = type0Info?.fontFile || type1Info?.fontFile;
+    if (!bold && programFile && programFile.length >= 4) {
+      const b = programFile;
+      const boldWeightRe = /bold|black|heavy/i;
+      try {
+        if (b[0] === 1 && b[1] === 0) {
+          const summary = cffSummary && cffSummary.ok ? cffSummary : parseCFFSummary(b);
+          if (summary.ok && boldWeightRe.test(summary.weight || '')) bold = true;
+        } else if ((b[0] === 0x25 && b[1] === 0x21) || b[0] === 0x80) {
+          let txt = '';
+          const n = Math.min(b.length, 16384);
+          for (let i = 0; i < n; i++) txt += String.fromCharCode(b[i]);
+          const end = txt.indexOf('currentfile eexec');
+          const m = /\/Weight\s*\(([^)]*)\)/.exec(end > 0 ? txt.slice(0, end) : txt);
+          if (m && boldWeightRe.test(m[1])) bold = true;
+        } else {
+          const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+          const dir = opentype.readSfntTableDirectory(dv);
+          if (dir['OS/2']) {
+            const os2 = opentype.parseOS2Table(dv, dir['OS/2'].offset);
+            if (os2.usWeightClass >= 700 || (os2.fsSelection & 0x20)) bold = true;
+          }
+          if (dir.head && (opentype.parseHeadTable(dv, dir.head.offset).macStyle & 1)) bold = true;
+          if (dir.name) {
+            const names = opentype.parseNameTable(dv, dir.name.offset, undefined, dir.name.length);
+            const subfamily = (names.preferredSubfamily && names.preferredSubfamily.en) || (names.fontSubfamily && names.fontSubfamily.en) || '';
+            if (boldWeightRe.test(subfamily)) bold = true;
+          }
+          if (dir['CFF ']) {
+            const summary = parseCFFSummary(b.subarray(dir['CFF '].offset, dir['CFF '].offset + dir['CFF '].length));
+            if (summary.ok && boldWeightRe.test(summary.weight || '')) bold = true;
+          }
+        }
+      } catch { /* an unreadable program declares nothing */ }
     }
 
     const fontInfo = {
@@ -2728,7 +2752,7 @@ export function parseToUnicodeCMap(cmapText, map) {
   for (const m of bfcharMatches) {
     const entries = [...m[1].matchAll(/<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>/g)];
     for (const entry of entries) {
-      const cid = parseInt(entry[1], 16);
+      const cid = parseInt(entry[1].replace(/\s+/g, ''), 16);
       const unicode = hexToUnicode(entry[2]);
       if (isOnlyReplacementChars(unicode)) continue;
       map.set(cid, decodeC1(unicode));
@@ -2777,11 +2801,11 @@ export function parseToUnicodeCMap(cmapText, map) {
   for (const bfm of bfrangeMatches) {
     // Match each range entry: <start> <end> <unicodeStart> OR <start> <end> [<u1> <u2> ...]
     // Use a regex per-entry to handle CMaps without newlines between entries.
-    const entryRegex = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:\[([\s\S]*?)\]|<([0-9A-Fa-f]+)>)/g;
+    const entryRegex = /<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*(?:\[([\s\S]*?)\]|<([0-9A-Fa-f\s]+)>)/g;
     const entries = [...bfm[1].matchAll(entryRegex)];
     for (const entry of entries) {
-      const cidStart = parseInt(entry[1], 16);
-      const cidEnd = parseInt(entry[2], 16);
+      const cidStart = parseInt(entry[1].replace(/\s+/g, ''), 16);
+      const cidEnd = parseInt(entry[2].replace(/\s+/g, ''), 16);
       if (entry[4] !== undefined) {
         // Single start value: <start> <end> <dst>.
         // A range destination may be an astral code point encoded as a UTF-16BE surrogate pair (e.g. <D835DC34> = U+1D434).
@@ -2804,10 +2828,11 @@ export function parseToUnicodeCMap(cmapText, map) {
       } else if (entry[3] !== undefined) {
         flushRun();
         // Array form: <start> <end> [<u1> <u2> ...]
-        const arrayTokens = [...entry[3].matchAll(/<([0-9A-Fa-f]+)>/g)];
+        // An empty string still holds its code's position in the array, so the token list keeps it.
+        const arrayTokens = [...entry[3].matchAll(/<([0-9A-Fa-f\s]*)>/g)];
         for (let idx = 0; idx < arrayTokens.length && cidStart + idx <= cidEnd; idx++) {
           const unicode = hexToUnicode(arrayTokens[idx][1]);
-          if (isOnlyReplacementChars(unicode)) continue;
+          if (unicode.length === 0 || isOnlyReplacementChars(unicode)) continue;
           map.set(cidStart + idx, decodeC1(unicode));
         }
       }
@@ -2825,17 +2850,17 @@ function parseCIDEncodingCMap(cmapText, map) {
   // Parse begincidchar blocks: <charCode> <CID>
   const cidcharRegex = /begincidchar\s*([\s\S]*?)endcidchar/g;
   for (const m of cmapText.matchAll(cidcharRegex)) {
-    for (const entry of m[1].matchAll(/<([0-9A-Fa-f]+)>\s+(\d+)/g)) {
-      map.set(parseInt(entry[1], 16), parseInt(entry[2], 10));
+    for (const entry of m[1].matchAll(/<([0-9A-Fa-f\s]+)>\s+(\d+)/g)) {
+      map.set(parseInt(entry[1].replace(/\s+/g, ''), 16), parseInt(entry[2], 10));
     }
   }
 
   // Parse begincidrange blocks: <start> <end> <CIDstart>
   const cidrangeRegex = /begincidrange\s*([\s\S]*?)endcidrange/g;
   for (const m of cmapText.matchAll(cidrangeRegex)) {
-    for (const entry of m[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s+(\d+)/g)) {
-      const start = parseInt(entry[1], 16);
-      const end = parseInt(entry[2], 16);
+    for (const entry of m[1].matchAll(/<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s+(\d+)/g)) {
+      const start = parseInt(entry[1].replace(/\s+/g, ''), 16);
+      const end = parseInt(entry[2].replace(/\s+/g, ''), 16);
       let cidStart = parseInt(entry[3], 10);
       for (let code = start; code <= end; code++) {
         map.set(code, cidStart++);
@@ -2847,18 +2872,18 @@ function parseCIDEncodingCMap(cmapText, map) {
   // Some PDFs use bfchar/bfrange syntax in encoding CMaps where both values are hex.
   const bfcharRegex = /beginbfchar\s*([\s\S]*?)endbfchar/g;
   for (const m of cmapText.matchAll(bfcharRegex)) {
-    for (const entry of m[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
-      map.set(parseInt(entry[1], 16), parseInt(entry[2], 16));
+    for (const entry of m[1].matchAll(/<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>/g)) {
+      map.set(parseInt(entry[1].replace(/\s+/g, ''), 16), parseInt(entry[2].replace(/\s+/g, ''), 16));
     }
   }
 
   // Parse beginbfrange blocks used as encoding CMaps: <start> <end> <CIDstart_hex>
   const bfrangeRegex = /beginbfrange\s*([\s\S]*?)endbfrange/g;
   for (const m of cmapText.matchAll(bfrangeRegex)) {
-    for (const entry of m[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
-      const start = parseInt(entry[1], 16);
-      const end = parseInt(entry[2], 16);
-      let cidStart = parseInt(entry[3], 16);
+    for (const entry of m[1].matchAll(/<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>/g)) {
+      const start = parseInt(entry[1].replace(/\s+/g, ''), 16);
+      const end = parseInt(entry[2].replace(/\s+/g, ''), 16);
+      let cidStart = parseInt(entry[3].replace(/\s+/g, ''), 16);
       for (let code = start; code <= end; code++) {
         map.set(code, cidStart++);
       }
@@ -2876,9 +2901,10 @@ function parseCIDCodespaceRanges(cmapText) {
   const ranges = [];
   const csRegex = /begincodespacerange\s*([\s\S]*?)endcodespacerange/g;
   for (const m of cmapText.matchAll(csRegex)) {
-    for (const entry of m[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
-      const numBytes = Math.ceil(entry[1].length / 2);
-      ranges.push({ bytes: numBytes, low: parseInt(entry[1], 16), high: parseInt(entry[2], 16) });
+    for (const entry of m[1].matchAll(/<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>/g)) {
+      const low = entry[1].replace(/\s+/g, '');
+      const numBytes = Math.ceil(low.length / 2);
+      ranges.push({ bytes: numBytes, low: parseInt(low, 16), high: parseInt(entry[2].replace(/\s+/g, ''), 16) });
     }
   }
   // Sorted so 1-byte ranges are checked before wider ones.
@@ -3022,18 +3048,18 @@ function extractType0FontFile(fontObjText, objCache) {
   // Extract font name (strip subset prefix like AAAAAA+)
   // /BaseFont can be a name (/ArialMT) or a hex string (<feff0041...> = UTF-16BE)
   let baseNameMatch = /\/BaseFont\s*\/([^\s/<>[\]]+)/.exec(fontObjText);
-  let baseNameHexMatch2 = !baseNameMatch && /\/BaseFont\s*<([0-9A-Fa-f]+)>/.exec(fontObjText);
+  let baseNameHexMatch2 = !baseNameMatch && /\/BaseFont\s*<([0-9A-Fa-f\s]+)>/.exec(fontObjText);
   if (!baseNameMatch && !baseNameHexMatch2) {
     const bfRef = /\/BaseFont\s+(\d+)\s+\d+\s+R\b/.exec(fontObjText);
     const bfBody = bfRef ? (objCache.getObjectText(Number(bfRef[1])) || '').trim() : '';
     baseNameMatch = /^\/([^\s/<>[\]]+)/.exec(bfBody);
-    baseNameHexMatch2 = !baseNameMatch && /^<([0-9A-Fa-f]+)>/.exec(bfBody);
+    baseNameHexMatch2 = !baseNameMatch && /^<([0-9A-Fa-f\s]+)>/.exec(bfBody);
   }
   let fontName;
   if (baseNameMatch) {
     fontName = baseNameMatch[1].replace(/^[A-Z]{6}\+/, '');
   } else if (baseNameHexMatch2) {
-    const hex = baseNameHexMatch2[1];
+    const hex = baseNameHexMatch2[1].replace(/\s+/g, '');
     const bytes = [];
     for (let hi = 0; hi < hex.length; hi += 2) bytes.push(parseInt(hex.substring(hi, hi + 2), 16));
     if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
