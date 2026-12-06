@@ -67,24 +67,33 @@ test('importPublicKey: rejects malformed keys before WebCrypto', async () => {
 
 // ---- QR secret K ----
 
-test('generateQrSecret: 22-char base64url decoding to 16 bytes', () => {
+test('generateQrSecret: 43-char base64url decoding to 32 bytes', () => {
+    // 32 bytes (protocol 3): K is what protects recorded sessions once
+    // ECDH is broken, so it keeps 128 bits even under Grover.
     const k = C.generateQrSecret();
-    assert.match(k, /^[A-Za-z0-9_-]{22}$/);
+    assert.match(k, /^[A-Za-z0-9_-]{43}$/);
     assert.equal(C.isQrSecret(k), true);
-    assert.equal(C.decodeQrSecret(k).length, 16);
+    assert.equal(C.decodeQrSecret(k).length, 32);
     assert.notEqual(C.generateQrSecret(), k);
 });
 
 test('decodeQrSecret: round-trips known bytes and rejects bad input', () => {
     // bytes 0xfb 0xff ... exercise the url-safe '-' / '_' mapping
-    const raw = Buffer.from([0xfb, 0xff, 0xbf, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    const raw = Buffer.from([0xfb, 0xff, 0xbf, ...Array.from({ length: 29 }, (_, i) => i)]);
     const k = raw.toString('base64url');
-    assert.equal(k.length, 22);
+    assert.equal(k.length, 43);
     assert.deepEqual(Buffer.from(C.decodeQrSecret(k)), raw);
     assert.equal(C.isQrSecret(k + 'A'), false);
-    assert.equal(C.isQrSecret(k.slice(0, 21) + '+'), false);
+    assert.equal(C.isQrSecret(k.slice(0, 42) + '+'), false);
     assert.equal(C.isQrSecret(null), false);
     assert.throws(() => C.decodeQrSecret('short'));
+});
+
+test('a pre-v3 16-byte K (22 chars) is refused', () => {
+    const old = Buffer.alloc(16, 7).toString('base64url');
+    assert.equal(old.length, 22);
+    assert.equal(C.isQrSecret(old), false);
+    assert.throws(() => C.decodeQrSecret(old));
 });
 
 // ---- session derivation + key-confirm ----

@@ -154,7 +154,7 @@ WebSend/
         │   ├── protocol.js # Data-channel message schemas, validation, and builders.
         │   │               #   Exposes window.Protocol.validate(msg) → {ok,error} and
         │   │               #   Protocol.build.* typed builder functions (one per wire
-        │   │               #   message type). Every builder stamps protocolVersion:2
+        │   │               #   message type). Every builder stamps protocolVersion:3
         │   │               #   (PROTOCOL_VERSION; isCompatibleVersion rejects any other
         │   │               #   value, surfaced as a "reload the page" error). Includes
         │   │               #   the key-confirm {ct} message.
@@ -417,8 +417,11 @@ WebSend/
         │   │               #   be unit-tested without WebRTC / camera deps).
         │   │               #   QrParse.parseSendInvite(data, currentOrigin) returns
         │   │               #   {ok,roomId,secret,qrSecret} or {ok:false,reason:...}.
-        │   │               #   A link without the QR secret K (pre-v2 QR) is refused
-        │   │               #   with reason 'outdated-link' and a clear message.
+        │   │               #   A link without the QR secret K (pre-v2 QR) or with a
+        │   │               #   K of the wrong length (e.g. a pre-v3 16-byte K) is
+        │   │               #   refused with reason 'outdated-link' and a clear
+        │   │               #   message. K's format is checked by
+        │   │               #   WebSendCrypto.isQrSecret (crypto.js loads first).
         │   │               #   Foreign-origin URLs (a phishing QR pointing at
         │   │               #   attacker.example) are rejected; bare relative paths
         │   │               #   for manual entry still work; secret length is
@@ -773,8 +776,8 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
    fragment (never sent to server in HTTP requests). Constant-time comparison prevents
    timing attacks. Prevents room enumeration even if the short room ID is guessed.
 4. **QR secret + encrypted key-confirm (replaces the human verification code)**: the
-   receiver draws K = 16 random bytes (`WebSendCrypto.generateQrSecret`, base64url, 22
-   chars) and puts it in the QR URL fragment, `/send/<roomId>#<secret>:<K>`. The fragment
+   receiver draws K = 32 random bytes (`WebSendCrypto.generateQrSecret`, base64url, 43
+   chars; 16 bytes before protocol 3) and puts it in the QR URL fragment, `/send/<roomId>#<secret>:<K>`. The fragment
    is never sent in HTTP requests, so the server and any relay never see K. Both sides
    then derive (`deriveSessionKeys`, P-256 ECDH bits as IKM, receiverRaw / senderRaw are
    the 65-byte uncompressed public keys):
@@ -786,6 +789,13 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
    confirm(dir) = HKDF(master, salt = "", info = "WebSend-v2|key-confirm|" + dir)  -> AES-GCM-256
    fileKey      = HKDF(master, salt = fileSalt(16 B), info = "WebSend-v2|segment|sender-to-receiver")
    ```
+
+   K is also what makes the scheme hold up against "harvest now, decrypt later": an
+   attacker who records a session and later breaks P-256 (e.g. with a quantum
+   computer) gets the ECDH bits but still needs K, which never crossed the network.
+   That is why K is 32 bytes (128 bits left even under Grover's speedup on a brute
+   force) and why the sender page scrubs the fragment from its address bar. The labels
+   still say `WebSend-v2`: protocol 3 only changed the length of K, not the schedule.
 
    with `dir` in {`receiver-to-sender`, `sender-to-receiver`}. Each side sends
    `{type:'key-confirm', ct}` where `ct = base64(IV(12 B) || AES-GCM(confirm(ourDir),

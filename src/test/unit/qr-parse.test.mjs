@@ -17,19 +17,26 @@ const moduleSource = readFileSync(
     path.resolve(__dirname, '../../public/js/qr-parse.js'),
     'utf8'
 );
+// qr-parse.js delegates K's format to WebSendCrypto.isQrSecret, so the
+// realm needs crypto.js first, exactly like send.html loads them.
+const cryptoSource = readFileSync(
+    path.resolve(__dirname, '../../public/js/crypto.js'),
+    'utf8'
+);
 
 function load() {
     const dom = new JSDOM('<!doctype html><html><body></body></html>', {
         runScripts: 'outside-only', url: 'https://websend.example.org/',
     });
     const win = dom.window;
+    new win.Function(cryptoSource).call(win);
     new win.Function(moduleSource).call(win);
     return win.QrParse;
 }
 
 const ORIGIN = 'https://websend.example.org';
 const VALID_SECRET = 'AbCdEfGhIjKlMnOpQrStUv'; // 22 base64url chars (room secret)
-const VALID_K = 'Zy9_-xWvUtSrQpOnMlKjIh'; // 22 base64url chars (QR secret K)
+const VALID_K = 'Zy9_-xWvUtSrQpOnMlKjIhGfEdCbA0123456789aBcD'; // 43 base64url chars (QR secret K, 32 bytes)
 const FRAG = `${VALID_SECRET}:${VALID_K}`;
 
 test('valid same-origin URL is accepted', () => {
@@ -124,14 +131,24 @@ test('old invite without K refused as outdated-link', () => {
     assert.equal(r.roomId, 'ABC123');
 });
 
+test('old 16-byte K (22 chars, pre-v3 receiver) refused as outdated-link', () => {
+    // A receiver page from before K grew to 32 bytes: tell the user to
+    // reload it rather than claiming the QR has no room.
+    const { parseSendInvite } = load();
+    const r = parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K.slice(0, 22)}`, ORIGIN);
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'outdated-link');
+    assert.equal(r.roomId, 'ABC123');
+});
+
 test('K with wrong length or charset is not accepted', () => {
     const { parseSendInvite } = load();
-    // 21 chars: too short
+    // 42 chars: too short
     assert.equal(parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K.slice(1)}`, ORIGIN).ok, false);
-    // 23 chars: too long
+    // 44 chars: too long
     assert.equal(parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K}A`, ORIGIN).ok, false);
     // '+' is base64, not base64url
-    const plus = VALID_K.slice(0, 21) + '+';
+    const plus = VALID_K.slice(0, 42) + '+';
     assert.equal(parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${plus}`, ORIGIN).ok, false);
 });
 

@@ -340,7 +340,7 @@ test('pairing gate: file-start is ignored until the sender key-confirm opens', a
 
 test('pairing gate: a sender with a different QR secret never unlocks decryption', async () => {
     const fake = makeFakeReceiver();
-    const pair = await makeRealPairings({ senderK: 'x'.repeat(22) });
+    const pair = await makeRealPairings({ senderK: 'x'.repeat(43) });
     const { win, createdWith } = setupV2(fake, {
         optsExtra: { getSessionKeys: () => pair.receiver.getSessionKeys() },
     });

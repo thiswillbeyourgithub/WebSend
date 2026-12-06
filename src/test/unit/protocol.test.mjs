@@ -21,8 +21,8 @@ const VALID_CROP_CORNERS = {
 
 // ---- VERSION ----
 
-test('Protocol.VERSION is 2 (QR-secret pairing clean break)', () => {
-    assert.equal(VERSION, 2);
+test('Protocol.VERSION is 3 (32-byte QR secret K clean break)', () => {
+    assert.equal(VERSION, 3);
 });
 
 // ---- validate: good messages ----
@@ -256,20 +256,20 @@ test('build.publicKey produces valid stamped message', () => {
     const m = build.publicKey('mykey');
     assert.equal(m.type, 'public-key');
     assert.equal(m.key, 'mykey');
-    assert.equal(m.protocolVersion, 2);
+    assert.equal(m.protocolVersion, VERSION);
     assert.equal(validate(m).ok, true);
 });
 
 test('build.senderPublicKey produces valid stamped message', () => {
     const m = build.senderPublicKey('k');
     assert.equal(validate(m).ok, true);
-    assert.equal(m.protocolVersion, 2);
+    assert.equal(m.protocolVersion, VERSION);
 });
 
 test('build.keyConfirm produces valid message', () => {
     const m = build.keyConfirm('AAAA');
     assert.equal(validate(m).ok, true);
-    assert.equal(m.protocolVersion, 2);
+    assert.equal(m.protocolVersion, VERSION);
 });
 
 test('build.fileAck produces valid message', () => {
@@ -428,7 +428,7 @@ test('build.fileStartV2 produces a valid stamped v2 message', () => {
     assert.equal(m.segSize, SEG_SIZE);
     assert.equal(m.segCount, 7);
     assert.equal(m.salt, VALID_SALT);
-    assert.equal(m.protocolVersion, 2);
+    assert.equal(m.protocolVersion, VERSION);
     assert.equal(validate(m).ok, true);
 });
 

@@ -5,10 +5,14 @@
  */
 (function () {
     // v2: QR-secret pairing (HKDF mixes K from the QR fragment, encrypted
-    // key-confirm replaces the human-compared code). Clean break: a peer
-    // whose public-key carries another version is refused with a
-    // "reload the page" error (see isCompatibleVersion / pairing.js).
-    const PROTOCOL_VERSION = 2;
+    // key-confirm replaces the human-compared code).
+    // v3: K grows from 16 to 32 bytes (post-quantum margin, see the QR
+    // secret section of crypto.js). The key schedule itself is unchanged,
+    // which is why its HKDF label stays "WebSend-v2".
+    // Clean break on every bump: a peer whose public-key carries another
+    // version is refused with a "reload the page" error (see
+    // isCompatibleVersion / pairing.js).
+    const PROTOCOL_VERSION = 3;
 
     // Hard upper bound on a single file. Bounds MAX_SEG_COUNT below, so a
     // hostile or buggy peer cannot request an oversized record stream or

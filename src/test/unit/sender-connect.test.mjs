@@ -155,7 +155,7 @@ test('matching K: both sides bind, ready opens capture only after the confirm', 
     assert.equal(receiverSide.status, 'bound', 'receiver opens the sender confirm');
 
     // Premature ready (before the receiver confirm reached us): deferred.
-    await rtc.onMessage({ type: 'ready', protocolVersion: 2 });
+    await rtc.onMessage({ type: 'ready', protocolVersion: ctx.win.Protocol.VERSION });
     assert.equal(ctx.win.SenderConnect.isVerified(), false);
     assert.equal(ctx.win.SenderConnect.getSessionKeys(), null, 'no session keys before bound');
     assert.equal(ctx.getReadyToCaptureCalled(), 0, 'ready must not open capture before bound');
@@ -170,7 +170,7 @@ test('matching K: both sides bind, ready opens capture only after the confirm', 
 test('ready alone (no key-confirm ever) never opens capture', async () => {
     const ctx = setup();
     const { rtc } = await handshake(ctx);
-    await rtc.onMessage({ type: 'ready', protocolVersion: 2 });
+    await rtc.onMessage({ type: 'ready', protocolVersion: ctx.win.Protocol.VERSION });
     assert.equal(ctx.win.SenderConnect.isVerified(), false);
     assert.equal(ctx.getReadyToCaptureCalled(), 0);
 });
@@ -188,7 +188,7 @@ test('different K: receiver confirm fails, sender aborts and accepts nothing', a
     assert.ok(ctx.toasts.some((t) => t.m === 'pairing.failed'), 'clear error shown');
     assert.ok(rtc.closed, 'connection closed on confirm failure');
     assert.equal(ctx.getScanRequested(), 1, 'user sent back to scanning');
-    await rtc.onMessage({ type: 'ready', protocolVersion: 2 });
+    await rtc.onMessage({ type: 'ready', protocolVersion: ctx.win.Protocol.VERSION });
     assert.equal(ctx.getReadyToCaptureCalled(), 0, 'ready after a failure opens nothing');
 });
 
@@ -300,7 +300,7 @@ test('connection recovery removes the stale retry button and restores the captur
     // Complete pairing: public-key, key-confirms, ready.
     const { rtc, receiverConfirm } = await handshake(ctx);
     await rtc.onMessage(receiverConfirm);
-    await rtc.onMessage({ type: 'ready', protocolVersion: 2 });
+    await rtc.onMessage({ type: 'ready', protocolVersion: ctx.win.Protocol.VERSION });
     assert.equal(ctx.getReadyToCaptureCalled(), 1, 'paired session reaches the capture step');
 
     // Transport failure dumps the user onto the connecting step with a
