@@ -86,6 +86,24 @@ test('receiver page creates a room and shows a QR/URL', async ({ page }) => {
     expect(url).toContain('#');
 });
 
+test('sender scrubs the invite fragment (#SECRET:K) from its URL', async ({ browser }) => {
+    // K must not linger in the address bar: browser history and history
+    // sync would keep it, and K is what protects a recorded session once
+    // ECDH is broken. Pairing must still succeed after the scrub.
+    const { ctxA, pageA, ctxB, pageB } = await pairAndVerify(browser);
+    try {
+        const senderUrl = await pageA.inputValue('#qr-url-input');
+        const fragment = new URL(senderUrl).hash.substring(1);
+        expect(fragment).toContain(':');
+        expect(new URL(pageB.url()).hash).toBe('');
+        expect(pageB.url()).not.toContain(fragment.split(':')[1]);
+        expect(new URL(pageB.url()).pathname).toBe(new URL(senderUrl).pathname);
+    } finally {
+        await ctxA.close();
+        await ctxB.close();
+    }
+});
+
 test('two-peer file transfer round-trip', async ({ browser }) => {
     const { ctxA, pageA, ctxB, pageB } = await pairAndVerify(browser);
 

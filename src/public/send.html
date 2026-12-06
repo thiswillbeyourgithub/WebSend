@@ -400,6 +400,24 @@
                 : null;
             if (invite && invite.ok) {
                 logger.info(`Room ID from URL: ${invite.roomId}`);
+                // Scrub the fragment (#SECRET:K) from the address bar now
+                // that it lives in `invite`. Left in place, K would be kept
+                // in browser history, autocomplete and history sync (e.g.
+                // Chrome Sync uploads it to Google), and K is what keeps a
+                // recorded session undecryptable even by an attacker who
+                // later breaks ECDH P-256 (e.g. with a quantum computer).
+                // The path (/send/ROOM) stays: the room id is not secret,
+                // it is already sent to the server in every request URL.
+                // Cost: reloading the page drops the invite, the sender
+                // then rescans the QR (still valid while the room lives).
+                try {
+                    window.history.replaceState(null, document.title,
+                        window.location.pathname + window.location.search);
+                } catch (_) {
+                    // replaceState is always allowed same-origin; if an
+                    // exotic sandbox blocks it, pairing still proceeds:
+                    // the risk is the long-term residue, not this page.
+                }
                 showStep(stepConnecting);
                 document.getElementById('connection-status').textContent = i18n.t('send.connecting');
                 document.getElementById('connection-status').className = 'status status-info';
