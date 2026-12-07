@@ -488,6 +488,10 @@ WebSend/
         │   │               #   the cropped pixels. Cross-page state injected via
         │   │               #   Gallery.attach({...}). Exposes window.Gallery
         │   ├── qrcode.min.js # QR code generator library (vendored, used by receiver)
+        │   ├── noble-ml-kem1024.js # @noble/post-quantum ML-KEM-1024 only (vendored esbuild IIFE,
+        │   │               #   loaded before crypto.js on both pages and in the CLI shim).
+        │   │               #   Exposes a frozen window.NobleMlKem {ml_kem1024: {keygen,
+        │   │               #   encapsulate, decapsulate, lengths}}
         │   └── jsqr.min.js # QR code scanner library (vendored, used by sender)
         │
         ├── vendor/             # Vendored third-party libraries (committed to repo)

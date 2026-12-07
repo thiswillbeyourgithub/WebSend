@@ -38,6 +38,7 @@ const vendored = {
   'jsqr': { readme: 'jsQR', version: () => read('public/js/jsqr.min.js').match(/\/npm\/jsqr@([^/]+)\//)?.[1] },
   'qrcode': { readme: 'qrcode.js', version: () => read('public/js/qrcode.min.js').match(/\/npm\/qrcode@([^/]+)\//)?.[1] },
   '@fontsource-variable/atkinson-hyperlegible-next': { readme: 'Atkinson Hyperlegible Next', version: () => JSON.parse(read('public/vendor/atkinson-hyperlegible-next/package.json')).version },
+  '@noble/post-quantum': { readme: 'noble-post-quantum', version: () => read('public/js/noble-ml-kem1024.js').match(/@noble\/post-quantum v(\S+) /)?.[1] },
   'scribe.js-ocr': { readme: 'scribe.js-ocr', version: () => JSON.parse(read('public/vendor/scribe.js-ocr/package.json')).version },
 };
 

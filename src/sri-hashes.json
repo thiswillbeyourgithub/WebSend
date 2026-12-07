@@ -10,6 +10,7 @@
   "/js/jsqr.min.js": "sha384-9Q0jWoineiIq95JeIyBsNV90KKLfDsbkj29k/YFxf76a2JwkHDYkMuSbNGN6XJfV",
   "/js/logger.js": "sha384-On0d9/0CRbEtQ7SlNbgqhKHb8kBO/gbaDiUSLWn5UIVp4Rs+ioS05TSuPsi4cNUF",
   "/js/lp-transport.js": "sha384-OMvnHUPFdfzo1gMTyz63wLc5YbPsTY3XmZwUeuloaodOWMSTBGpE0ZjkK4hmywyG",
+  "/js/noble-ml-kem1024.js": "sha384-dfNBobEs+vzUyp72RNyk3R8iiSU7n7HAV6gzD95pKK9UEQf7Jbba/UwZ9rzBLMLM",
   "/js/ocr-rescale.js": "sha384-5M5fQCXV2I9KB8Vmt0xEBD8WrkfdHFsTzn2pPC3F1JDAOt8GEqiVTNWQyPLY7Tgn",
   "/js/pairing.js": "sha384-GGKjPIamg18AyuJ/6WUjVm3o84IwmH4AW4pE99YkszhjB1o4++PdZ8WFOmsUo6k/",
   "/js/pdf-builder.js": "sha384-CyO5TKKXJdtZTcfcXkZwriItvfC60Mzed8gPtfCKnVZmwqToTUjVl6/w1Biwh0b/",
