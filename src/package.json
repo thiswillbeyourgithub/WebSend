@@ -16,7 +16,7 @@
   "dependencies": {
     "express": "^5.0.0",
     "proxy-addr": "^2.0.8",
-    "ws": "^8.23.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
