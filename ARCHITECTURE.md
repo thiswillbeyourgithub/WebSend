@@ -117,7 +117,8 @@ WebSend/
         ├── send.html       # Sender flow: QR scanning (jsQR), room joining, key exchange,
         │                   #   camera capture or file picker, encryption, chunked sending.
         │                   #   Scrubs the invite fragment (#SECRET:K) from the address bar
-        │                   #   as soon as it is parsed, so K never lands in history / sync
+        │                   #   as soon as it is parsed (screen / share / bookmark hygiene;
+        │                   #   it cannot erase the history entry, see Security §4)
         ├── manifest.json   # PWA manifest (installable as app on mobile)
         ├── service-worker.js # PWA service worker: network-first with cache fallback
         │                   #   for static assets; API calls bypass the cache. Because
@@ -752,6 +753,7 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
 ### Out of scope (explicitly NOT defended)
 
 - **A fully compromised endpoint device** (rooted phone, malware on the receiver computer, hostile browser, hostile browser extension). Rationale: any application-layer protection is bypassable by code running inside the same browser context as the page. WebSend assumes both endpoints are honest.
+- **K lingering in the sender browser's history after a camera-app scan.** Rationale: the browser stores the navigated URL before page code runs and pages cannot delete history, so the `replaceState` scrub cannot remove it. The room expires within 10 minutes and K is only the third layer on top of the hybrid key exchange; the in-app scanner avoids it entirely. Details in Layers §4.
 - **An attacker who sees the full QR URL** (shoulder-surfing or photographing the QR, a screen share, the link pasted into a chat). Rationale: K is the out-of-band authenticator. Anyone holding roomId + secret + K before the legitimate sender pairs can pair in its place (first valid key-confirm wins) or, combined with a signaling MITM, relay the session. Treat the QR like a one-time password: show it only to the intended phone.
 - **Targeted denial-of-service at the network / IP layer.** Rationale: WebSend mitigates application-layer DoS (giant chunks, pipelined long-polls, malformed messages) at the Node and browser layers; mitigating packet floods is the job of the upstream reverse proxy / CDN / firewall.
 - **Forensic recovery of decrypted bytes from device RAM after a transfer.** Rationale: we drop references on shred so the garbage collector can reclaim the pages, but JavaScript cannot zero memory deterministically and we do not run in a TEE.
@@ -818,8 +820,24 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
    computer) leaves the ML-KEM secret, and a flaw in ML-KEM leaves the ECDH bits. K is
    a third, independent layer against "harvest now, decrypt later": it never crossed the
    network, so even with both halves broken a recording stays undecryptable. That is why
-   K is 32 bytes (128 bits left even under Grover's speedup on a brute force) and why the
-   sender page scrubs the fragment from its address bar. ML-KEM decapsulation uses
+   K is 32 bytes (128 bits left even under Grover's speedup on a brute force).
+
+   Where K can linger: when the phone's camera app opens the QR, the browser records
+   that navigation, full URL with room secret and K, in its history *before* any page
+   script runs. Checked on Chromium (December 2026, persistent profile): `History` gets
+   `urls = [".../send/ROOM#SECRET:K" (typed_count 1), ".../send/ROOM"]`, and the
+   `Sessions` and `Favicons` files keep the original URL too. The sender page's
+   `history.replaceState` scrub only adds the clean second entry and clears the address
+   bar; no web page can delete history. With history sync on (Chrome Sync, Firefox
+   Sync), that entry is uploaded to the vendor, encrypted with a vendor-held key unless
+   the user set a sync passphrase. The camera / Lens app may also keep its own scan
+   history. Impact is limited: the room dies 10 minutes after creation, so a stale room
+   secret + K cannot pair, and since protocol 4 K is the third layer on top of hybrid
+   P-384 + ML-KEM-1024, so a later reader of the history would still have to break
+   both to read a recorded session. The in-app scanner on the sender page
+   (`processScannedQR`) parses the QR in place and never navigates, so it keeps K out
+   of history entirely; it is the recommended path when that matters, as is a
+   private / incognito tab. ML-KEM decapsulation uses
    implicit rejection: a tampered ciphertext does not throw, it yields an unrelated
    secret, so the key-confirm simply fails to open. A receiver key that fails the
    FIPS 203 modulus check is refused by the sender before encapsulating.

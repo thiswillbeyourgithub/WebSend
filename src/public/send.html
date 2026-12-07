@@ -402,11 +402,16 @@
             if (invite && invite.ok) {
                 logger.info(`Room ID from URL: ${invite.roomId}`);
                 // Scrub the fragment (#SECRET:K) from the address bar now
-                // that it lives in `invite`. Left in place, K would be kept
-                // in browser history, autocomplete and history sync (e.g.
-                // Chrome Sync uploads it to Google), and K is what keeps a
-                // recorded session undecryptable even by an attacker who
-                // later breaks both P-384 and ML-KEM (e.g. with a quantum computer).
+                // that it lives in `invite`, so it is not on screen (screen
+                // share, shoulder surfing) and not picked up by "share" /
+                // "copy link" / a later bookmark. This does NOT erase it from
+                // browser history: Chromium records the navigation, full URL
+                // included, before any page script runs (checked on Chromium
+                // 2026-12: History, Sessions and Favicons keep the original
+                // URL, replaceState only adds a clean second entry), and no
+                // page can delete history. Only the in-app scanner
+                // (processScannedQR) keeps K out of history entirely, since
+                // it never navigates. See ARCHITECTURE Security §4.
                 // The path (/send/ROOM) stays: the room id is not secret,
                 // it is already sent to the server in every request URL.
                 // Cost: reloading the page drops the invite, the sender
