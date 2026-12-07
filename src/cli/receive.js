@@ -171,9 +171,10 @@ async function main() {
         process.exit(1);
     }
 
-    // Inject the production crypto + protocol + pairing + segment-stream modules from
+    // Inject the production ML-KEM + crypto + protocol + pairing + segment-stream modules from
     // the live server. Any change to those files automatically flows
     // through — zero drift.
+    await page.addScriptTag({ url: '/js/noble-ml-kem1024.js' });
     await page.addScriptTag({ url: '/js/crypto.js' });
     await page.addScriptTag({ url: '/js/protocol.js' });
     await page.addScriptTag({ url: '/js/pairing.js' });

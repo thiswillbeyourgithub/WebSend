@@ -28,6 +28,17 @@ export function publicJs(name) {
     return path.join(PUBLIC_JS_DIR, name);
 }
 
+/**
+ * crypto.js needs the vendored ML-KEM bundle (window.NobleMlKem) loaded
+ * before it, like the <script> order in receive.html / send.html. Scripts
+ * lists naming crypto.js get it prepended so every realm mirrors production.
+ */
+export const ML_KEM_JS = publicJs('noble-ml-kem1024.js');
+function withMlKem(paths) {
+    if (paths.includes(ML_KEM_JS)) return paths;
+    return paths.flatMap((p) => (path.basename(p) === 'crypto.js' ? [ML_KEM_JS, p] : [p]));
+}
+
 export const stubLogger = {
     info: () => {},
     success: () => {},
@@ -38,7 +49,8 @@ export const stubLogger = {
 
 /**
  * @param {string|string[]} filePath - one script, or several loaded into the
- *   same context in order (like consecutive <script> tags).
+ *   same context in order (like consecutive <script> tags). crypto.js pulls
+ *   in noble-ml-kem1024.js ahead of it (see withMlKem).
  * @param {object} [extraGlobals] - additional bare globals (and window props).
  * @param {object} [opts]
  * @param {string} [opts.epilogue] - code evaluated in the realm after the
@@ -46,7 +58,7 @@ export const stubLogger = {
  * @returns {Promise<object>} the realm's window object
  */
 export async function loadBrowserModule(filePath, extraGlobals = {}, { epilogue } = {}) {
-    const paths = Array.isArray(filePath) ? filePath : [filePath];
+    const paths = withMlKem(Array.isArray(filePath) ? filePath : [filePath]);
 
     const win = { logger: stubLogger, ...extraGlobals };
 

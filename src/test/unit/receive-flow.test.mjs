@@ -315,7 +315,7 @@ async function makeRealPairings(opts) {
     const pw = await loadPairingWindow();
     const p = await makePairingPeers(pw, opts);
     const s = await p.sender.acceptPeerKey(p.rPubMsg);
-    await p.receiver.acceptPeerKey(p.sPubMsg);
+    await p.receiver.acceptPeerKey(s.keyMsg);
     return { receiver: p.receiver, sender: p.sender, senderConfirm: s.confirmMsg };
 }
 

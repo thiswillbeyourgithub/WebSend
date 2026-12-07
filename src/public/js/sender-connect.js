@@ -336,10 +336,10 @@
         }
         if (res.status === 'stale') return;
 
-        // Answer with our public key, then our key-confirm (order matters
-        // only for latency: the receiver buffers an early confirm).
-        const ourPublicKeyB64 = await window.WebSendCrypto.exportPublicKey(keyPair.publicKey);
-        rtc.sendMessage(window.Protocol.build.senderPublicKey(ourPublicKeyB64));
+        // Answer with our key share, then our key-confirm (order matters
+        // only for latency: the receiver buffers an early confirm). Pairing
+        // re-uses the same share for a duplicate receiver key.
+        rtc.sendMessage(res.keyMsg);
         await sendMessageWithRetry(res.confirmMsg, 'key-confirm');
 
         if (res.status === 'same-key') {

@@ -75,7 +75,7 @@ The protections listed in [Security Features](#security-features) below address 
 
 **In scope (defended)**:
 - Confidentiality and integrity of every file payload, end-to-end, even when the signaling server and the TURN relay are both hostile.
-- Detection of a signaling-channel MITM without any human comparison step: the QR carries a 128-bit secret (in the URL fragment, never sent to the server) that is mixed into the key derivation together with both public keys, and each side must send an encrypted key-confirm that only opens if the other side derived the same keys. A MITM who swaps keys does not know the secret, so pairing fails with a clear error and no file is accepted.
+- Detection of a signaling-channel MITM without any human comparison step: the QR carries a 256-bit secret (in the URL fragment, never sent to the server) that is mixed into the key derivation together with both key shares, and each side must send an encrypted key-confirm that only opens if the other side derived the same keys. A MITM who swaps keys does not know the secret, so pairing fails with a clear error and no file is accepted.
 - Resource-exhaustion DoS attempts from a peer (both before and after the pairing is confirmed) against the receiver tab, the sender tab, and the server process.
 - Cross-origin and CSRF-style abuse of the signaling API.
 - XSS via peer-controlled filenames or peer-declared MIME types.
@@ -102,9 +102,10 @@ The protections listed in [Security Features](#security-features) below address 
 ## Security Features
 
 ### End-to-End Encryption
-- **ECDH key exchange** (P-256 curve) with **AES-256-GCM** encryption via the Web Crypto API
+- **Hybrid post-quantum key exchange**: ECDH P-384 (Web Crypto) combined with **ML-KEM-1024** (FIPS 203, vendored [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum)), then **AES-256-GCM** via the Web Crypto API. An attacker must break both to read a session. These are the CNSA 2.0 sizes, in line with the NSA's December 2026 call to move to post-quantum key establishment now
 - **Forward secrecy**: fresh ephemeral key pairs are generated for each session, so compromising a key later does not expose past sessions
-- **HKDF key derivation** with domain separation to derive AES keys from the ECDH shared secret
+- **HKDF key derivation** with domain separation to derive AES keys from the combined ECDH + ML-KEM secret, with the cipher-suite id (`P384+MLKEM1024`) bound into the derivation so a future suite can never collide with this one
+- The ML-KEM code runs in JavaScript (browsers do not ship it in Web Crypto yet), which cannot promise constant-time execution; every ML-KEM key is single-use, which leaves a timing attacker nothing to accumulate
 
 ### Zero Server Trust
 - The server acts as a **signaling relay only** (exchanges SDP connection metadata between peers)
@@ -121,10 +122,10 @@ The protections listed in [Security Features](#security-features) below address 
 
 ### Man-in-the-Middle Protection
 - **QR secret**: the receiver draws a fresh 32-byte random secret K per pairing and puts it in the QR URL's hash fragment (`/send/<roomId>#<roomSecret>:<K>`), so it never reaches the server or a relay. The sender page removes the fragment from the address bar as soon as it has read it, so K is not kept in browser history or history sync.
-- **Key derivation bound to K and both public keys**: `master = HKDF-SHA256(ECDH secret, salt = "WebSend-v2" || K, info = "WebSend-v2|master|" || receiverPublicKey || senderPublicKey)`. Every file key and both key-confirm keys are derived from that master with domain-separated labels.
-- **Post-quantum note**: ECDH P-256 alone would let someone who records a session today decrypt it once quantum computers can break elliptic curves. Because every key also depends on K, which never crosses the network, a recording stays undecryptable without K. K is 32 bytes so it keeps a 128-bit margin even against quantum brute force (Grover).
-- **Encrypted key-confirm**: each side sends a short AES-GCM message sealed under its direction's confirm key. A session is only usable ("Pairing confirmed") once the other side's confirm opens. A wrong secret or a swapped public key makes it fail to open: pairing is aborted with a clear error and no file is accepted. A missing confirm aborts after 30 seconds.
-- **Clean protocol break**: peers running an older protocol version get a "reload the page" error, and old QR links (without the secret, or with the pre-v3 16-byte secret) are refused with an "outdated link" message.
+- **Key derivation bound to K and both key shares**: `master = HKDF-SHA256(ECDH-P384 secret || ML-KEM-1024 secret, salt = "WebSend-v4" || K, info = "WebSend-v4|P384+MLKEM1024|master|" || SHA-256(receiverShare || senderShare))`, where each share is a P-384 point plus an ML-KEM key (receiver) or ciphertext (sender), 1665 bytes. Every file key and both key-confirm keys are derived from that master with domain-separated labels.
+- **Post-quantum note**: someone who records a session today would need to break both P-384 and ML-KEM-1024 to decrypt it later, and on top of that every key also depends on K, which never crosses the network, so a recording stays undecryptable without K. K is 32 bytes so it keeps a 128-bit margin even against quantum brute force (Grover).
+- **Encrypted key-confirm**: each side sends a short AES-GCM message sealed under its direction's confirm key. A session is only usable ("Pairing confirmed") once the other side's confirm opens. A wrong secret or a swapped key share makes it fail to open: pairing is aborted with a clear error and no file is accepted. A missing confirm aborts after 30 seconds.
+- **Clean protocol break** (protocol 4 since v6.0.0): peers running an older protocol version get a "reload the page" error, and old QR links (without the secret, or with the pre-v3 16-byte secret) are refused with an "outdated link" message.
 - A mid-session public-key change (re-key) is refused by the sender, and on the receiver it drops the pairing and requires a fresh key-confirm before any further file is accepted.
 - This design (a QR-carried secret plus key-confirm instead of a code read aloud) was implemented with [Claude Code](https://claude.ai/claude-code).
 

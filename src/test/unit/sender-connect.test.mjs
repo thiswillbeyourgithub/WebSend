@@ -18,7 +18,7 @@ import { JSDOM } from 'jsdom';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const jsDir = path.resolve(__dirname, '../../public/js');
-const sources = ['crypto.js', 'protocol.js', 'pairing.js', 'sender-connect.js']
+const sources = ['noble-ml-kem1024.js', 'crypto.js', 'protocol.js', 'pairing.js', 'sender-connect.js']
     .map((f) => readFileSync(path.join(jsDir, f), 'utf8'));
 
 // Pairings arm a 30 s key-confirm timer; reset every pairing created by a
@@ -111,7 +111,7 @@ function setup() {
  */
 async function makeReceiver(win, qrSecret) {
     const keyPair = await win.WebSendCrypto.generateKeyPair();
-    const pub = await win.WebSendCrypto.exportPublicKey(keyPair.publicKey);
+    const pub = await win.WebSendCrypto.exportReceiverShare(keyPair);
     const pairing = win.Pairing.create({ role: 'receiver', keyPair, qrSecret });
     live.push(() => pairing.reset());
     return { keyPair, pub, pairing, publicKeyMsg: win.Protocol.build.publicKey(pub) };

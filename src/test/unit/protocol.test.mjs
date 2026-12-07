@@ -21,8 +21,8 @@ const VALID_CROP_CORNERS = {
 
 // ---- VERSION ----
 
-test('Protocol.VERSION is 3 (32-byte QR secret K clean break)', () => {
-    assert.equal(VERSION, 3);
+test('Protocol.VERSION is 4 (hybrid P-384 + ML-KEM-1024 clean break)', () => {
+    assert.equal(VERSION, 4);
 });
 
 // ---- validate: good messages ----

@@ -3,18 +3,19 @@
  *
  * Loaded into a Playwright-launched Chromium page that has been navigated to
  * the WebSend instance origin (so fetch() carries the right Origin header and
- * crypto.js / protocol.js / pairing.js / segment-stream.js have already been
+ * noble-ml-kem1024.js / crypto.js / protocol.js / pairing.js / segment-stream.js have already been
  * added via addScriptTag).
  *
  * Exposes window.__wsCli with start({ baseUrl }) -> Promise<void> that drives
  * the entire receiver flow:
  *
- *   1. Generate ECDH keypair and the QR secret K, POST /api/rooms, create
+ *   1. Generate the hybrid key pair (ECDH P-384 + ML-KEM-1024) and the QR
+ *      secret K, POST /api/rooms, create
  *      RTCPeerConnection + data channel, post offer, long-poll for answer.
  *      The sender URL carries K in its fragment (#roomSecret:K), so the
  *      server never sees it.
- *   2. Once the data channel opens, send our public key; the Pairing state
- *      machine derives the session keys (ECDH + K + both public keys) and
+ *   2. Once the data channel opens, send our key share; the Pairing state
+ *      machine derives the session keys (hybrid KEM + K + both key shares) and
  *      exchanges encrypted key-confirms. Files are accepted only once the
  *      sender's confirm opened (no human comparison step).
  *   3. Bridge logs, file saves and completion back to Node via the
@@ -69,7 +70,7 @@
      * unit-tested without WebRTC (test/unit/cli-shim.test.mjs).
      *
      * @param {Object} deps
-     * @param {CryptoKeyPair} deps.keyPair - our ECDH pair (its public half is sent as public-key)
+     * @param {Object} deps.keyPair - our hybrid key pair (its receiver share is sent as public-key)
      * @param {string} deps.qrSecret - K, also placed in the sender URL fragment
      * @param {function(Object)} deps.send - send one control message
      * @param {function()} deps.close - tear the connection down
@@ -291,7 +292,7 @@
         if (config?.iceTransportPolicy) rtcConfig.iceTransportPolicy = config.iceTransportPolicy;
 
         const keyPair = await C.generateKeyPair();
-        const myPubB64 = await C.exportPublicKey(keyPair.publicKey);
+        const myPubB64 = await C.exportReceiverShare(keyPair);
         // K: proves to each side that the peer scanned this exact URL.
         // Never logged; only the sender URL printed to the terminal has it.
         const qrSecret = C.generateQrSecret();
@@ -424,7 +425,7 @@
             done(session.state);
         };
 
-        // First wire message: our public key.
+        // First wire message: our key share.
         dc.send(JSON.stringify(P.build.publicKey(myPubB64)));
     }
 

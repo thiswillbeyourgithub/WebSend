@@ -139,22 +139,27 @@ WebSend/
         │   │               #   batch-end so a sender batch that failed before any
         │   │               #   file arrived leaves no blank Document N behind.
         │   │               #   Exposes window.Collections
-        │   ├── crypto.js   # ECDH key exchange (P-256) + AES-GCM-256 via Web Crypto.
-        │   │               #   deriveSessionKeys retains the ECDH bits as an HKDF base
-        │   │               #   key so each file gets its own subkey (deriveFileKey on a
-        │   │               #   random 16 B salt). sealSegment/openSegment implement the
-        │   │               #   STREAM-style chunked AEAD (counter nonce + final flag);
-        │   │               #   composite-hash helpers digest per-segment plaintexts into
-        │   │               #   the file identity hash. generateQrSecret/isQrSecret
-        │   │               #   handle the 16 B QR secret K; deriveSessionKeys mixes K
-        │   │               #   into the HKDF salt and binds both raw public keys in the
-        │   │               #   info, and returns sealKeyConfirm/openKeyConfirm for the
-        │   │               #   encrypted key-confirm (MITM detection, see Security §4).
-        │   │               #   decodePublicKeyBytes validates a peer key's raw form
+        │   ├── crypto.js   # Hybrid key exchange (ECDH P-384 via Web Crypto + ML-KEM-1024
+        │   │               #   via the vendored noble-ml-kem1024.js, suite P384+MLKEM1024)
+        │   │               #   + AES-GCM-256. generateKeyPair / exportReceiverShare build the
+        │   │               #   receiver's 1665 B share (point || ML-KEM ek); senderSession
+        │   │               #   encapsulates to it and returns the sender's share (point ||
+        │   │               #   ML-KEM ct); receiverSession decapsulates. decodeKeyShare
+        │   │               #   validates a share's shape before any WebCrypto / ML-KEM call.
+        │   │               #   deriveSessionKeys turns ECDH bits || ML-KEM secret into an
+        │   │               #   HKDF master (K in the salt, suite id + SHA-256 transcript of
+        │   │               #   both shares in the info) so each file gets its own subkey
+        │   │               #   (deriveFileKey on a random 16 B salt), and returns
+        │   │               #   sealKeyConfirm/openKeyConfirm for the encrypted key-confirm
+        │   │               #   (MITM detection, see Security §4). sealSegment/openSegment
+        │   │               #   implement the STREAM-style chunked AEAD (counter nonce + final
+        │   │               #   flag); composite-hash helpers digest per-segment plaintexts
+        │   │               #   into the file identity hash. generateQrSecret/isQrSecret
+        │   │               #   handle the 32 B QR secret K.
         │   ├── protocol.js # Data-channel message schemas, validation, and builders.
         │   │               #   Exposes window.Protocol.validate(msg) → {ok,error} and
         │   │               #   Protocol.build.* typed builder functions (one per wire
-        │   │               #   message type). Every builder stamps protocolVersion:3
+        │   │               #   message type). Every builder stamps protocolVersion:4
         │   │               #   (PROTOCOL_VERSION; isCompatibleVersion rejects any other
         │   │               #   value, surfaced as a "reload the page" error). Includes
         │   │               #   the key-confirm {ct} message.
@@ -168,7 +173,7 @@ WebSend/
         │   │               #   Must be loaded before webrtc.js
         │   ├── pairing.js  # Pairing state machine shared by receive.html, the sender
         │   │               #   (sender-connect.js) and the CLI shim. acceptPeerKey
-        │   │               #   derives the session keys (ECDH + K + both public keys)
+        │   │               #   derives the session keys (hybrid ECDH + ML-KEM + K + both key shares)
         │   │               #   and returns our key-confirm; handleKeyConfirm binds the
         │   │               #   session only when the peer's confirm opens (30 s
         │   │               #   timeout). getSessionKeys() returns null until bound, so
@@ -521,14 +526,14 @@ WebSend/
 ```
   Receiver (computer)                    Server                     Sender (phone)
   ─────────────────                    ────────                   ───────────────
-  1. Generate ECDH key pair
+  1. Generate P-384 + ML-KEM key pair
   2. POST /api/rooms ───────────────▶ Create room ◀─────────────── (scans QR later)
      ◀── roomId + secret + hostSecret
   3. Create WebRTC offer
   4. POST /api/rooms/:id/offer ─────▶ Store SDP offer
      (posted immediately, trickle
       ICE, no gathering wait)
-  5. Generate QR secret K (16 B)
+  5. Generate QR secret K (32 B)
      Display QR code
      (URL with roomId + secret + K in
       hash fragment, never sent to the
@@ -553,9 +558,9 @@ WebSend/
 
   ════════════ WebRTC P2P data channel established ════════════
 
-  11. Send ECDH public key ─────────────────────────────────────▶ 12. Derive session keys
-                                                                     (ECDH + K + both pubkeys)
-  ◀────────────────────────────────────────────── Send ECDH public key back
+  11. Send key share (P-384 + ek)──────────────────────────────────▶ 12. Derive session keys
+                                                                     (ECDH + ML-KEM + K + shares)
+  ◀──────────────────────────────── Send key share back (P-384 + ML-KEM ct)
                                                   + key-confirm (sender-to-receiver)
   13. Derive the same session keys
   14. Send key-confirm (receiver-to-sender) ────────────────────▶
@@ -584,7 +589,7 @@ trusted for integrity, a corrupted or dropped record is detected and retried
 at segment granularity, and both sides run in near-constant memory (raising
 the file cap to 4 GiB).
 
-- **Key schedule**: `deriveSessionKeys` derives a 256-bit HKDF master key from the ECDH bits, the QR secret K and both public keys (exact inputs in Security §4). Per file the sender draws a random 16 B `fileSalt` and derives a non-extractable AES-GCM-256 `fileKey` = HKDF(master, salt = fileSalt, `info="WebSend-v2|segment|sender-to-receiver"`). The salt travels in plaintext in `file-start`; without the master key it is useless to an observer.
+- **Key schedule**: `deriveSessionKeys` derives a 256-bit HKDF master key from the P-384 ECDH bits, the ML-KEM-1024 shared secret, the QR secret K and both key shares (exact inputs in Security §4). Per file the sender draws a random 16 B `fileSalt` and derives a non-extractable AES-GCM-256 `fileKey` = HKDF(master, salt = fileSalt, `info="WebSend-v4|segment|sender-to-receiver"`). The salt travels in plaintext in `file-start`; without the master key it is useless to an observer.
 - **Wire records**: `[4B BE seq][4B BE ctLen][ct]`. Record 0 seals the
   metadata (JSON `{name, mimeType, originalSize}`, padded to a fixed 2 KiB so
   the name length is not observable); records 1..segCount seal `SEG_SIZE`
@@ -728,8 +733,8 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
 
 ### In scope (defended)
 
-- **Confidentiality and integrity of every file payload, end-to-end, even with hostile server and hostile relay.** ECDH P-256 + HKDF + AES-256-GCM, fresh ephemeral keys per session (forward secrecy). The server only ever sees ciphertext. (Layers §1, §2)
-- **Detection of signaling-channel MITM, with no human comparison step.** The QR carries a 128-bit secret K in the URL fragment (never sent to the server). Both sides derive the session keys from ECDH + K + both public keys and must exchange an encrypted key-confirm that opens under the peer's derived key. A signaling MITM who substitutes public keys does not know K, so its confirms never open and the pairing aborts with a clear error before any file is accepted. (Layers §4, §23, §24)
+- **Confidentiality and integrity of every file payload, end-to-end, even with hostile server and hostile relay.** Hybrid ECDH P-384 + ML-KEM-1024 (FIPS 203) + HKDF + AES-256-GCM, fresh ephemeral keys per session (forward secrecy). A recording stays undecryptable unless the attacker breaks both P-384 and ML-KEM-1024 and also learns K. The server only ever sees ciphertext. (Layers §1, §2)
+- **Detection of signaling-channel MITM, with no human comparison step.** The QR carries a 256-bit secret K in the URL fragment (never sent to the server). Both sides derive the session keys from the hybrid ECDH + ML-KEM secret, K and both key shares and must exchange an encrypted key-confirm that opens under the peer's derived key. A signaling MITM who substitutes key shares does not know K, so its confirms never open and the pairing aborts with a clear error before any file is accepted. (Layers §4, §23, §24)
 - **Room enumeration and unauthorized room access.** A 128-bit room secret in the URL hash fragment is required for every room API call and compared in constant time. (Layers §3)
 - **Resource-exhaustion DoS from a peer before the pairing binds** (key-confirm still pending or failing, but message handlers are already running). Caps on receive buffer, per-file size, per-session bytes, control-message size, and log-panel growth all apply before verification. (Layers §16, §19, §27)
 - **Resource-exhaustion DoS from a peer after the pairing binds.** Transform-replay caps, octet-stream blob URLs, PDF page-render cap, image-transform pixel cap, sender transform-nack retry cap, and background-OCR pixel cap all bound a bound-but-hostile peer. (Layers §17, §20, §28, §29, §30, §31)
@@ -752,9 +757,10 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
 - **Forensic recovery of decrypted bytes from device RAM after a transfer.** Rationale: we drop references on shred so the garbage collector can reclaim the pages, but JavaScript cannot zero memory deterministically and we do not run in a TEE.
 - **Compromise of the user's HTTPS certificate authority.** Rationale: a forged certificate breaks the TLS layer underneath everything; K never reaches the server, so the key-confirm still catches an active ECDH MITM on top of that, but confidentiality of the room ID and timing metadata is gone.
 - **Side-channel attacks against the browser's Web Crypto implementation.** Rationale: Web Crypto is the trusted cryptographic primitive; reimplementing it in user-space would expose worse side channels, not better ones.
+- **Timing side channels in the JavaScript ML-KEM-1024.** Rationale: browsers do not ship ML-KEM in Web Crypto yet (Chrome's is still "proposed" as of December 2026), so the vendored `@noble/post-quantum` runs in JS, which cannot guarantee constant-time execution. Every ML-KEM key pair is ephemeral (one per pairing, never reused), so an attacker gets at most one decapsulation per key, which is far from what a timing attack needs. The P-384 half still runs in Web Crypto, and the hybrid master falls only if both halves fall.
 - **Vulnerabilities inside coturn or oauth2-proxy themselves.** Rationale: these are external components; WebSend's threat model assumes they are correct. `misc/check_turn.py` is provided as a manual probe.
 - **Traffic analysis beyond final-segment padding.** Rationale: padding the final segment (and the fixed-size metadata record) hides the *exact* file size, but an observer can still see that some transfer happened, roughly when, and its size to 256 KiB segment-count granularity. Hiding the timing pattern would require constant-rate padding traffic, which is not implemented.
-- **Online guessing of K during the 30 s key-confirm window.** Rationale: not a practical attack. K is 128 bits and each pairing attempt allows exactly one guess (a wrong confirm aborts the pairing), so there is nothing to grind offline or online; the old 96-bit code-grinding concern no longer applies.
+- **Online guessing of K during the 30 s key-confirm window.** Rationale: not a practical attack. K is 256 bits and each pairing attempt allows exactly one guess (a wrong confirm aborts the pairing), so there is nothing to grind offline or online; the old 96-bit code-grinding concern no longer applies.
 
 ### Trust assumptions
 
@@ -766,8 +772,14 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
 
 ## Security Layers
 
-1. **End-to-end encryption**: ECDH P-256 key exchange + HKDF + AES-GCM-256. Server never
+1. **End-to-end encryption**: hybrid key exchange, ECDH P-384 (Web Crypto) + ML-KEM-1024
+   (FIPS 203, vendored `@noble/post-quantum`), then HKDF + AES-GCM-256. Server never
    sees keys or plaintext. Fresh ephemeral key pairs per session provide forward secrecy.
+   Why hybrid and why these sizes: the NSA's 2026-12-02 advisory calls for an immediate
+   move to post-quantum key establishment and flags elliptic curves below P-384; P-384 +
+   ML-KEM-1024 are the CNSA 2.0 sizes. The session stays safe as long as either half holds
+   (ML-KEM is young, ECDH is well studied), and K on top keeps a recording undecryptable
+   without the QR even if both fall.
 2. **Zero server trust**: The server is a signaling relay only — it never sees encryption
    keys, plaintext photos, or file metadata. Rooms are ephemeral and in-memory: a
    signaling-only room dies a fixed 10 minutes after creation (anti-squatting), a room
@@ -783,36 +795,47 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
    receiver draws K = 32 random bytes (`WebSendCrypto.generateQrSecret`, base64url, 43
    chars; 16 bytes before protocol 3) and puts it in the QR URL fragment, `/send/<roomId>#<secret>:<K>`. The fragment
    is never sent in HTTP requests, so the server and any relay never see K. Both sides
-   then derive (`deriveSessionKeys`, P-256 ECDH bits as IKM, receiverRaw / senderRaw are
-   the 65-byte uncompressed public keys):
+   then run the hybrid handshake (suite `P384+MLKEM1024`, `WebSendCrypto.SUITE`):
 
    ```
-   master  = HKDF-SHA256(ikm  = ECDH(privOurs, pubTheirs),
-                         salt = "WebSend-v2" || K,
-                         info = "WebSend-v2|master|" || receiverRaw || senderRaw)  -> 256 bits
-   confirm(dir) = HKDF(master, salt = "", info = "WebSend-v2|key-confirm|" + dir)  -> AES-GCM-256
-   fileKey      = HKDF(master, salt = fileSalt(16 B), info = "WebSend-v2|segment|sender-to-receiver")
+   receiverShare = P-384 point (97 B, 0x04 uncompressed) || ML-KEM-1024 ek (1568 B)   = 1665 B
+   senderShare   = P-384 point (97 B)                    || ML-KEM-1024 ct (1568 B)   = 1665 B
+                   (ct = Encaps(ek), so the sender's share depends on the receiver's)
+   ikm        = ECDH-P384(privOurs, pointTheirs) (48 B) || ML-KEM shared secret (32 B)
+   transcript = SHA-256(receiverShare || senderShare)
+   master     = HKDF-SHA256(ikm, salt = "WebSend-v4" || K,
+                            info = "WebSend-v4|P384+MLKEM1024|master|" || transcript)  -> 256 bits
+   confirm(dir) = HKDF(master, salt = "", info = "WebSend-v4|key-confirm|" + dir)  -> AES-GCM-256
+   fileKey      = HKDF(master, salt = fileSalt(16 B), info = "WebSend-v4|segment|sender-to-receiver")
    ```
 
-   K is also what makes the scheme hold up against "harvest now, decrypt later": an
-   attacker who records a session and later breaks P-256 (e.g. with a quantum
-   computer) gets the ECDH bits but still needs K, which never crossed the network.
-   That is why K is 32 bytes (128 bits left even under Grover's speedup on a brute
-   force) and why the sender page scrubs the fragment from its address bar. The labels
-   still say `WebSend-v2`: protocol 3 only changed the length of K, not the schedule.
+   The suite id in the info is the crypto-agility hook: a future suite (say, a pure
+   ML-KEM one once Web Crypto ships it) gets its own label and can never derive the same
+   keys as this one. The transcript is hashed because the raw shares (3330 B) exceed
+   HKDF's 1024-byte info limit in Node; the hash binds them just as tightly.
+
+   Hybrid means an attacker needs both secrets: breaking P-384 (e.g. with a quantum
+   computer) leaves the ML-KEM secret, and a flaw in ML-KEM leaves the ECDH bits. K is
+   a third, independent layer against "harvest now, decrypt later": it never crossed the
+   network, so even with both halves broken a recording stays undecryptable. That is why
+   K is 32 bytes (128 bits left even under Grover's speedup on a brute force) and why the
+   sender page scrubs the fragment from its address bar. ML-KEM decapsulation uses
+   implicit rejection: a tampered ciphertext does not throw, it yields an unrelated
+   secret, so the key-confirm simply fails to open. A receiver key that fails the
+   FIPS 203 modulus check is refused by the sender before encapsulating.
 
    with `dir` in {`receiver-to-sender`, `sender-to-receiver`}. Each side sends
    `{type:'key-confirm', ct}` where `ct = base64(IV(12 B) || AES-GCM(confirm(ourDir),
-   plaintext = "WebSend-v2|key-confirm|" + ourDir))`, and opens the peer's under
+   plaintext = "WebSend-v4|key-confirm|" + ourDir))`, and opens the peer's under
    `confirm(peerDir)`. The session is *bound* only when the peer's confirm opens and the
    plaintext matches; `Pairing.getSessionKeys()` returns null until then, so nothing can
    be decrypted or sent. Concretely, with a correct K both sides compute the same 32-byte
-   master and the confirms open; with a wrong K (or a MITM that swapped either public key,
-   since both raw keys are in the info) the masters differ, AES-GCM authentication fails,
+   master and the confirms open; with a wrong K (or a MITM that swapped either key share,
+   since both shares are bound by the transcript hash) the masters differ, AES-GCM authentication fails,
    the pairing aborts with a "pairing failed" error and no file is accepted. A missing
    confirm aborts after 30 s. Directions are domain-separated, so a peer cannot reflect
    our own confirm back. Links without K (pre-v2 QRs) are refused by `QrParse` with an
-   "outdated link" message, and a `protocolVersion` other than 2 on a peer key yields a
+   "outdated link" message, and a `protocolVersion` other than 4 on a peer key yields a
    "reload the page" error. The UI shows "Pairing confirmed" (status line + sidebar "verified" line) once
    bound; there is no modal and no human comparison step.
 5. **Size obfuscation**: The exact file size lives only inside the encrypted metadata
@@ -1020,7 +1043,7 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
     rejects any tampered cached body at execution time; the SW filter
     is the belt-and-braces layer that avoids storing it in the first
     place. The cache version is bumped on releases that change cached
-    assets (`websend-v5` as of the v2 QR-secret pairing protocol) so the activate handler evicts
+    assets (`websend-v6` as of the protocol 4 hybrid key exchange, which added `noble-ml-kem1024.js`) so the activate handler evicts
     stale entries, including any cross-origin junk that pre-filter SW
     versions may have stored.
 26. **QR foreign-origin refusal**: the sender's scan / paste path runs
@@ -1043,8 +1066,8 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
     refuses any JSON string whose byte size exceeds
     `Protocol.MAX_CONTROL_MSG_BYTES` (16 KiB) BEFORE calling
     `JSON.parse`. The largest legitimate control message
-    (sender-public-key carrying a base64 ECDH P-256 key) is a few
-    hundred bytes; the cap is comfortable headroom while denying a
+    (sender-public-key carrying a 2220-char base64 hybrid key share) is
+    about 2.3 KB; the cap is comfortable headroom while denying a
     hostile peer the ability to force a multi-MB allocation in
     `JSON.parse` by sending a giant string. UTF-16 byte size is
     approximated as `string.length * 2` so an attacker cannot use
@@ -1376,7 +1399,7 @@ This feature was added with assistance from
 
 Three tiers, layered from fast/cheap to slow/realistic:
 
-- **Tier 1: Unit** (`src/test/unit/`, run via `npm run test:unit`): pure-JS modules executed under the Node native test runner. Covers `crypto.js` (including the K-mixed HKDF and key-confirm: K changes the keys, swapped or MITM-substituted public keys fail, no reflection), `pairing.js` (`pairing.test.mjs`: confirm success / failure / timeout, buffered early confirm, re-key, version mismatch), `qr-parse.js` (K extraction, outdated links), the receive-flow and sender-connect pairing gates, the CLI shim gating (`cli-shim.test.mjs`), `image-transforms.js`, server helper functions, transfer stats, and `update-sri.js`. Browser modules are loaded via `test/support/load-browser-module.mjs` (the single place that builds a vm browser realm: `loadBrowserModule(paths, extraGlobals, { epilogue })`, plus `publicJs()` and the shared `stubLogger`) with a Web Crypto / canvas shim where needed; `test/support/doc-detect-realm.mjs` builds the DocDetect + ImageTransforms realm shared by `doc-detect-samples.test.mjs` and the `render-doc-detect.mjs` debug script. `doc-detect-samples.test.mjs` runs the document-edge detector against real camera shots in `test/fixtures/doc-samples/`, warps the detected quad to the ground-truth dimensions in `test/fixtures/doc-target-result/` via `ImageTransforms.perspectiveTransform`, and asserts both mean luminance and mean Sobel edge density of the crop match the target within 1% of 0..255 (BW + math, no colour classifier). It also applies a per-corner **geometry guard** (`EXPECTED_CORNERS`, tolerance 0.06 normalized) because the content metrics stay green even when a corner collapses inward over a uniform page; the guard catches that class of failure. Skips automatically when the optional `canvas` devDep is not installed. `maintenance-banner.test.mjs` loads `sidebar.js` in JSDOM and asserts the DEV maintenance banner's 5-day age gate (shown under 5 days, suppressed over it, DEV badge unaffected, missing `serverStartedAt` fails open).
+- **Tier 1: Unit** (`src/test/unit/`, run via `npm run test:unit`): pure-JS modules executed under the Node native test runner. Covers `crypto.js` (including the K-mixed HKDF and key-confirm: K changes the keys, both hybrid halves feed the master, swapped / tampered / MITM-substituted key shares fail, a tampered ML-KEM ciphertext fails via implicit rejection, malformed shares and ML-KEM keys are refused, and an independent node:crypto HKDF pins the documented key schedule), `pairing.js` (`pairing.test.mjs`: confirm success / failure / timeout, buffered early confirm, re-key, version mismatch), `qr-parse.js` (K extraction, outdated links), the receive-flow and sender-connect pairing gates, the CLI shim gating (`cli-shim.test.mjs`), `image-transforms.js`, server helper functions, transfer stats, and `update-sri.js`. Browser modules are loaded via `test/support/load-browser-module.mjs` (the single place that builds a vm browser realm: `loadBrowserModule(paths, extraGlobals, { epilogue })`, plus `publicJs()` and the shared `stubLogger`) with a Web Crypto / canvas shim where needed; `test/support/doc-detect-realm.mjs` builds the DocDetect + ImageTransforms realm shared by `doc-detect-samples.test.mjs` and the `render-doc-detect.mjs` debug script. `doc-detect-samples.test.mjs` runs the document-edge detector against real camera shots in `test/fixtures/doc-samples/`, warps the detected quad to the ground-truth dimensions in `test/fixtures/doc-target-result/` via `ImageTransforms.perspectiveTransform`, and asserts both mean luminance and mean Sobel edge density of the crop match the target within 1% of 0..255 (BW + math, no colour classifier). It also applies a per-corner **geometry guard** (`EXPECTED_CORNERS`, tolerance 0.06 normalized) because the content metrics stay green even when a corner collapses inward over a uniform page; the guard catches that class of failure. Skips automatically when the optional `canvas` devDep is not installed. `maintenance-banner.test.mjs` loads `sidebar.js` in JSDOM and asserts the DEV maintenance banner's 5-day age gate (shown under 5 days, suppressed over it, DEV badge unaffected, missing `serverStartedAt` fails open).
 - **Tier 2: HTTP integration** (`src/test/http/`, run via `npm run test:http`): each test file spawns the real `server.js` as a child process on a random port (see `test/http/helpers.mjs`) and hits it over the loopback network. Covers `/api/config` (and env-var propagation including `ALLOWED_FILE_TYPES` and Umami injection), origin validation, rate limiting, client keying (`client-keying.test.mjs`: IPv6 /64 and IPv4-mapped addresses share a bucket, the WS upgrade honours `trust proxy`), live-room caps (`room-caps.test.mjs`: `ROOMS_MAX`, `ROOMS_MAX_PER_CLIENT`, release on expiry), room/SDP/ICE signaling endpoints, long-poll fast-path / mid-wait delivery / client abort, body size limits (and the JSON parser running only after the secret check: wrong secret plus oversized/malformed body is 401), per-role secrets (`rooms.test.mjs`: every signaling route refuses the other role's secret with the same 401), the HTTP relay (`relay-ws.test.mjs`, `relay-lp.test.mjs`: pairing, role-bound slots including mixed LP/WS, backpressure, frame caps including the WS `maxPayload`) and its relay-wide byte budget (`relay-queue-budget.test.mjs`: cross-room 429 with `Retry-After: 1`, WS send buffers counted, bytes returned when a slot or socket closes, WS feeder paused rather than dropped), the `/vendor` `/scribe` `/tessdata` static mounts, and the receiver-only-auth gate (`auth-scope.test.mjs`: `AUTH_SCOPE=receiver` refuses `POST /api/rooms` without the proxy identity header, honors a custom `AUTH_IDENTITY_HEADER`, surfaces `senderOrigin`, and aborts startup on the misconfiguration cases), and room TTL expiry/refresh (`room-ttl.test.mjs`, with a 600 ms TTL: an "alive" assertion is only enforced when its response arrived less than one TTL after the last client-side refresh timestamp, otherwise the scenario is retried with a fresh room (up to 5 attempts, each rerun logged as a test diagnostic), so CPU load during a parallel pre-push run cannot fake an expiry). A `TEST_DISABLE_RATE_LIMIT=1` escape hatch lets test files that create many rooms bypass the per-IP limiter.
 - **Tier 3: End-to-end** (`src/test/e2e/`, run via `npm run test:e2e`): Playwright drives two real browsers (sender + receiver) through a full round-trip transfer. The receiver/sender pairing (scan the QR with K, wait for "Pairing confirmed" on both sides) lives once in `src/test/e2e/helpers.js` (`pairAndVerify`), shared by every spec that needs a paired session. `two-peer-roundtrip.spec.js` also checks that the sender page scrubbed the invite fragment (`#SECRET:K`) from its URL after pairing. Two specs run the vendored scribe.js for real. `pdf-card-export.spec.js` sends a generated 2-page text PDF and drives both per-PDF card actions (ZIP of page images, OCR PDF), which exercises `ScribeHandle.renderPdfPages` (scribe's PDF renderer); it is also the regression test for a bug where those actions `fetch()`ed page data URLs, which the CSP (`connect-src 'self'`) blocks, so `renderPdfPages` now returns PNG Blobs. `ocr-export.spec.js` sends a 2400 px wide text image rendered in the browser (above the 2000 px OCR input cap) and exports a searchable PDF through both `generateOcrPdf` paths (cached background-OCR splice, and on-demand fallback forced by corrupting `receivedImages[0].ocrPageData`), then checks the text layer and word geometry with `pdftotext -bbox` (spec skipped when poppler-utils is missing). It is the regression net for scribe.js upgrades, since our code reaches into scribe's per-page OCR objects, page metrics and native image slots (confined to `js/scribe-handle.js` plus the splice code in `receive-export.js`).
 

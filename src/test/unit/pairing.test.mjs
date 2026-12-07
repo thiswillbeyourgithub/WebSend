@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadPairingWindow, makePairingPeers } from '../support/pairing-peers.mjs';
+import { loadPairingWindow, makePairingPeers, freshSenderKeyMsg } from '../support/pairing-peers.mjs';
 
 const win = await loadPairingWindow();
 const { WebSendCrypto: C, Protocol: P, Pairing } = win;
@@ -17,7 +17,7 @@ const makePeers = (opts) => makePairingPeers(win, opts);
 /** Run the full exchange: keys both ways, then confirms both ways. */
 async function exchange(p) {
     const s = await p.sender.acceptPeerKey(p.rPubMsg);
-    const r = await p.receiver.acceptPeerKey(p.sPubMsg);
+    const r = await p.receiver.acceptPeerKey(s.keyMsg);
     assert.equal(s.status, 'derived');
     assert.equal(r.status, 'derived');
     const toReceiver = await p.receiver.handleKeyConfirm(s.confirmMsg);
@@ -59,7 +59,7 @@ test('key-confirm arriving before derivation finishes is buffered', async () => 
     // Receiver gets the confirm before it has processed sender-public-key
     assert.equal((await p.receiver.handleKeyConfirm(s.confirmMsg)).status, 'pending');
     assert.equal(p.receiver.isBound(), false);
-    await p.receiver.acceptPeerKey(p.sPubMsg);
+    await p.receiver.acceptPeerKey(s.keyMsg);
     // processConfirm runs fire-and-forget after derivation
     await new Promise(r => setTimeout(r, 50));
     assert.equal(p.receiver.isBound(), true);
@@ -83,10 +83,13 @@ test('invalid public key is refused', async () => {
 
 test('duplicate same key keeps the binding and re-seals our confirm', async () => {
     const p = await makePeers();
-    await exchange(p);
+    const { s } = await exchange(p);
     const again = await p.sender.acceptPeerKey(p.rPubMsg);
     assert.equal(again.status, 'same-key');
     assert.equal(p.sender.isBound(), true);
+    // Same share, not a fresh encapsulation (that would re-key the receiver)
+    assert.deepEqual(again.keyMsg, s.keyMsg);
+    assert.equal(p.receiver.isSamePeerKey(again.keyMsg.key), true);
     // The re-sealed confirm still binds idempotently on the other side
     const r = await p.receiver.handleKeyConfirm(again.confirmMsg);
     assert.equal(r.status, 'bound');
@@ -96,8 +99,7 @@ test('duplicate same key keeps the binding and re-seals our confirm', async () =
 test('different peer key unbinds synchronously and needs a fresh confirm', async () => {
     const p = await makePeers();
     await exchange(p);
-    const other = await C.generateKeyPair();
-    const otherMsg = P.build.senderPublicKey(await C.exportPublicKey(other.publicKey));
+    const otherMsg = await freshSenderKeyMsg(win, p.rPubMsg.key);
     const pending = p.receiver.acceptPeerKey(otherMsg);
     // Before any await resolves the gate is already closed
     assert.equal(p.receiver.isBound(), false);
@@ -110,9 +112,9 @@ test('different peer key unbinds synchronously and needs a fresh confirm', async
 
 test('bad confirm on an already bound session is ignored', async () => {
     const p = await makePeers();
-    await exchange(p);
+    const { s } = await exchange(p);
     // The receiver's own confirm reflected back at it never opens
-    const reflected = await p.receiver.acceptPeerKey(p.sPubMsg);
+    const reflected = await p.receiver.acceptPeerKey(s.keyMsg);
     const r = await p.receiver.handleKeyConfirm(reflected.confirmMsg);
     assert.equal(r.status, 'ignored');
     assert.equal(p.receiver.isBound(), true);
@@ -120,7 +122,7 @@ test('bad confirm on an already bound session is ignored', async () => {
 
 test('no confirm within the timeout fails pairing', async () => {
     const p = await makePeers({ timeoutMs: 20 });
-    await p.receiver.acceptPeerKey(p.sPubMsg);
+    await p.receiver.acceptPeerKey(await freshSenderKeyMsg(win, p.rPubMsg.key));
     await new Promise(r => setTimeout(r, 60));
     assert.deepEqual(p.events.receiver, ['failed:timeout']);
     assert.equal(p.receiver.hasFailed(), true);
@@ -128,11 +130,11 @@ test('no confirm within the timeout fails pairing', async () => {
 
 test('reset clears everything (timer included)', async () => {
     const p = await makePeers({ timeoutMs: 20 });
-    await exchange(p);
+    const { s } = await exchange(p);
     p.receiver.reset();
     assert.equal(p.receiver.isBound(), false);
     assert.equal(p.receiver.hasPeerKey(), false);
-    await p.receiver.acceptPeerKey(p.sPubMsg);
+    await p.receiver.acceptPeerKey(s.keyMsg);
     p.receiver.reset();
     await new Promise(r => setTimeout(r, 60));
     assert.deepEqual(p.events.receiver, ['bound']);

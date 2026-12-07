@@ -15,9 +15,10 @@
 // responses that earlier SW versions may have stored before this
 // version restricted caching to same-origin basic responses. Also bump it
 // on a client/server protocol break (v4: per-role room secrets; v5: QR
-// secret key-confirm pairing, protocol version 2) so an offline-cached old
-// client is never paired with the new server.
-const CACHE_NAME = 'websend-v5';
+// secret key-confirm pairing, protocol version 2; v6: hybrid post-quantum
+// key exchange, protocol version 4) so an offline-cached old client is
+// never paired with the new server.
+const CACHE_NAME = 'websend-v6';
 
 // Static assets to cache on install
 const STATIC_ASSETS = [
@@ -28,6 +29,7 @@ const STATIC_ASSETS = [
     '/css/style.css',
     '/js/i18n.js',
     '/js/logger.js',
+    '/js/noble-ml-kem1024.js',
     '/js/crypto.js',
     '/js/webrtc.js',
     '/js/qrcode.min.js',

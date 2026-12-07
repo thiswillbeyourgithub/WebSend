@@ -6,9 +6,12 @@
  * Flow, per side:
  *   1. acceptPeerKey(msg) with the peer's public-key / sender-public-key
  *      message: checks the protocol version, derives the session keys
- *      (ECDH + QR secret K + both public keys, see
- *      WebSendCrypto.deriveSessionKeys) and returns our key-confirm message
- *      for the caller to send.
+ *      (hybrid ECDH P-384 + ML-KEM-1024, QR secret K and both key shares,
+ *      see WebSendCrypto.deriveSessionKeys) and returns our key-confirm
+ *      message for the caller to send. The sender's own key share depends
+ *      on the receiver's (it carries the ML-KEM ciphertext encapsulated to
+ *      the receiver's key), so on the sender side the result also carries
+ *      keyMsg, the sender-public-key message to send first.
  *   2. handleKeyConfirm(msg) with the peer's key-confirm: the session binds
  *      only when it opens under the peer-direction confirm key. A confirm
  *      arriving before derivation finished is buffered and processed once
@@ -34,7 +37,7 @@
     /**
      * @param {Object} opts
      * @param {'receiver'|'sender'} opts.role
-     * @param {{publicKey: CryptoKey, privateKey: CryptoKey}} opts.keyPair
+     * @param {Object} opts.keyPair - from WebSendCrypto.generateKeyPair()
      * @param {string} opts.qrSecret - K (22-char base64url); never logged
      * @param {function()} [opts.onBound] - Peer confirm opened; session usable
      * @param {function(string)} [opts.onFailed] - Reason: 'confirm-mismatch' | 'timeout'
@@ -49,7 +52,7 @@
         const onFailed = opts.onFailed || (() => {});
         const timeoutMs = opts.confirmTimeoutMs || KEY_CONFIRM_TIMEOUT_MS;
 
-        let ourPubB64 = null;
+        let ourKeyMsg = null;     // sender only: our share for the current peer key
         let peerPubB64 = null;
         let sessionKeys = null;   // derived, possibly not yet bound
         let derivePromise = null;
@@ -97,25 +100,30 @@
          * Resolves to one of:
          *   { status: 'version-mismatch' }  peer runs another protocol version
          *   { status: 'invalid-key' }       key failed validation
-         *   { status: 'same-key', confirmMsg } duplicate of the current key;
-         *     state kept, confirmMsg is a fresh seal of our confirm to re-send
-         *   { status: 'derived', confirmMsg, rekey } keys derived for this key
-         *     (rekey = a different key replaced a previous one; any binding
-         *     was dropped synchronously before the first await)
+         *   { status: 'same-key', confirmMsg, keyMsg } duplicate of the
+         *     current key; state kept, confirmMsg is a fresh seal of our
+         *     confirm to re-send
+         *   { status: 'derived', confirmMsg, keyMsg, rekey } keys derived
+         *     for this key (rekey = a different key replaced a previous one;
+         *     any binding was dropped synchronously before the first await)
+         *   keyMsg: sender role only (null for the receiver), our
+         *     sender-public-key message. It is the SAME message for a
+         *     duplicate receiver key: a fresh encapsulation would be a new
+         *     secret, i.e. a re-key on the receiver side.
          *   { status: 'stale' }             superseded by a reset / newer key
          */
         async function acceptPeerKey(msg) {
             if (!window.Protocol.isCompatibleVersion(msg)) return { status: 'version-mismatch' };
             const b64 = msg.key;
             try {
-                window.WebSendCrypto.decodePublicKeyBytes(b64);
+                window.WebSendCrypto.decodeKeyShare(b64);
             } catch (e) {
                 return { status: 'invalid-key' };
             }
             if (peerPubB64 === b64 && derivePromise) {
                 await derivePromise;
                 if (peerPubB64 !== b64 || !sessionKeys) return { status: 'stale' };
-                return { status: 'same-key', confirmMsg: await sealOurConfirm() };
+                return { status: 'same-key', confirmMsg: await sealOurConfirm(), keyMsg: ourKeyMsg };
             }
 
             // New or different peer key: drop everything synchronously so no
@@ -124,21 +132,20 @@
             const gen = ++generation;
             peerPubB64 = b64;
             sessionKeys = null;
+            ourKeyMsg = null;
             bound = false;
             failed = false;
             clearTimer();
 
-            derivePromise = (async () => {
-                if (!ourPubB64) ourPubB64 = await window.WebSendCrypto.exportPublicKey(keyPair.publicKey);
-                const theirKey = await window.WebSendCrypto.importPublicKey(b64);
-                const binding = role === 'receiver'
-                    ? { receiverPub: ourPubB64, senderPub: b64, qrSecret }
-                    : { receiverPub: b64, senderPub: ourPubB64, qrSecret };
-                return window.WebSendCrypto.deriveSessionKeys(keyPair.privateKey, theirKey, binding);
-            })();
-            const keys = await derivePromise;
+            const C = window.WebSendCrypto;
+            derivePromise = role === 'receiver'
+                ? C.receiverSession(keyPair, b64, qrSecret).then((keys) => ({ keys, keyMsg: null }))
+                : C.senderSession(keyPair, b64, qrSecret).then(({ senderShare, keys }) =>
+                    ({ keys, keyMsg: window.Protocol.build.senderPublicKey(senderShare) }));
+            const derived = await derivePromise;
             if (gen !== generation) return { status: 'stale' };
-            sessionKeys = keys;
+            sessionKeys = derived.keys;
+            ourKeyMsg = derived.keyMsg;
             timer = setTimeout(() => { if (gen === generation && !bound) fail('timeout'); }, timeoutMs);
 
             const confirmMsg = await sealOurConfirm();
@@ -149,7 +156,7 @@
                 // Fire-and-forget: the result surfaces via onBound/onFailed.
                 processConfirm(ct, gen);
             }
-            return { status: 'derived', confirmMsg, rekey };
+            return { status: 'derived', confirmMsg, keyMsg: ourKeyMsg, rekey };
         }
 
         /**
@@ -172,6 +179,7 @@
             generation++;
             peerPubB64 = null;
             sessionKeys = null;
+            ourKeyMsg = null;
             derivePromise = null;
             bound = false;
             failed = false;

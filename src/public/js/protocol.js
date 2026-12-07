@@ -8,11 +8,15 @@
     // key-confirm replaces the human-compared code).
     // v3: K grows from 16 to 32 bytes (post-quantum margin, see the QR
     // secret section of crypto.js). The key schedule itself is unchanged,
-    // which is why its HKDF label stays "WebSend-v2".
+    // which is why its HKDF label stayed "WebSend-v2".
+    // v4: hybrid post-quantum key exchange, suite "P384+MLKEM1024": the
+    // `key` of public-key / sender-public-key becomes a 1665-byte key share
+    // (P-384 point || ML-KEM-1024 encapsulation key or ciphertext), HKDF
+    // label "WebSend-v4" with the suite id bound into the master info.
     // Clean break on every bump: a peer whose public-key carries another
     // version is refused with a "reload the page" error (see
     // isCompatibleVersion / pairing.js).
-    const PROTOCOL_VERSION = 3;
+    const PROTOCOL_VERSION = 4;
 
     // Hard upper bound on a single file. Bounds MAX_SEG_COUNT below, so a
     // hostile or buggy peer cannot request an oversized record stream or
@@ -45,9 +49,9 @@
     const MAX_TRANSFORMS_PER_MSG = 32;
 
     // Hard ceiling on the raw JSON-string size of any control message on
-    // the data channel. The largest legitimate message is sender-public-key
-    // whose `key` field is the base64 of an ECDH P-256 public key (~91
-    // chars); 16 KiB is comfortable headroom for protocol growth and stops
+    // the data channel. The largest legitimate message is a public-key /
+    // sender-public-key whose `key` field is the base64 of a 1665-byte
+    // hybrid key share (2220 chars); 16 KiB is comfortable headroom for protocol growth and stops
     // a hostile peer from forcing a multi-MB allocation in JSON.parse on
     // the receiver before validate() ever runs.
     const MAX_CONTROL_MSG_BYTES = 16 * 1024;

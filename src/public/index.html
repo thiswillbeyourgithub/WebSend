@@ -58,7 +58,7 @@
                 <ul>
                     <li><strong data-i18n="about.label.frontend">Frontend:</strong> <span data-i18n="about.techStack.frontend">Vanilla HTML, CSS, JavaScript (no frameworks)</span></li>
                     <li><strong data-i18n="about.label.transport">Transport:</strong> <span data-i18n="about.techStack.transport">WebRTC peer-to-peer data channels</span></li>
-                    <li><strong data-i18n="about.label.encryption">Encryption:</strong> <span data-i18n="about.techStack.encryption">ECDH key exchange + AES-GCM (Web Crypto API)</span></li>
+                    <li><strong data-i18n="about.label.encryption">Encryption:</strong> <span data-i18n="about.techStack.encryption">Hybrid post-quantum key exchange (ECDH P-384 + ML-KEM-1024) + AES-GCM</span></li>
                     <li><strong data-i18n="about.label.signaling">Signaling:</strong> <span data-i18n="about.techStack.signaling">Express.js server (SDP relay only)</span></li>
                     <li><strong data-i18n="about.label.qr">QR Codes:</strong> <span data-i18n="about.techStack.qr">qrcode.js / jsQR</span></li>
                     <li><strong data-i18n="about.label.turn">TURN Relay:</strong> <span data-i18n="about.techStack.turn"><a href="https://github.com/coturn/coturn" target="_blank" rel="noopener">coturn</a> (fallback when direct P2P fails)</span></li>
@@ -100,7 +100,7 @@
     </div>
 
     <script src="/js/eruda-loader.js" integrity="sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13"></script>
-    <script src="/js/i18n.js" integrity="sha384-kA0MKYtUv1BsFRljRwCMP6CHchs3whz5MY6l3PvaEYi1c6KO/I6BpJnifXIFyyMB"></script>
+    <script src="/js/i18n.js" integrity="sha384-K7BqI2+fbvsuAnFwbcp69vj3aUI6c2yM/K9z/93RFhSRN/3A0rsWR5P+PHOyPVIE"></script>
     <script src="/js/sidebar.js" integrity="sha384-NIAxgFpCiKxMztVPINLp4nIsI01Cm7Z5ICOsouZAgXMoIJKINRvUrg/SB9bggSpb"></script>
     <script>
         // Initialize i18n (detect locale and apply translations), then build shared sidebar

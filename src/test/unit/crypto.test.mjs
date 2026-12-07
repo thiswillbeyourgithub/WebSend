@@ -4,6 +4,7 @@ import { loadBrowserModule } from '../support/load-browser-module.mjs';
 import { makeSessionPair } from '../support/session-keys.mjs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { createHash, createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const modulePath = path.resolve(__dirname, '../../public/js/crypto.js');
@@ -49,20 +50,48 @@ test('sha256Hex: deterministic for same input', async () => {
     assert.equal(h1, h2);
 });
 
-// ---- public key validation ----
+// ---- key share validation ----
 
-test('importPublicKey: rejects malformed keys before WebCrypto', async () => {
-    const kp = await C.generateKeyPair();
-    const good = await C.exportPublicKey(kp.publicKey);
-    assert.equal(C.decodePublicKeyBytes(good).length, 65);
-    await assert.rejects(() => C.importPublicKey('not base64!'));
-    await assert.rejects(() => C.importPublicKey('A'.repeat(300)));
-    await assert.rejects(() => C.importPublicKey(12));
-    // 65 bytes but compressed-point prefix instead of 0x04
-    const bad = Buffer.from(Buffer.from(good, 'base64').map((b, i) => (i === 0 ? 0x02 : b))).toString('base64');
-    await assert.rejects(() => C.importPublicKey(bad));
-    // wrong length (33 bytes)
-    await assert.rejects(() => C.importPublicKey(Buffer.alloc(33, 4).toString('base64')));
+test('key shares: 1665 bytes (P-384 point || ML-KEM-1024 part), 2220 base64 chars', async () => {
+    const kpR = await C.generateKeyPair();
+    const kpS = await C.generateKeyPair();
+    const rShare = await C.exportReceiverShare(kpR);
+    const { senderShare } = await C.senderSession(kpS, rShare, C.generateQrSecret());
+    for (const share of [rShare, senderShare]) {
+        assert.equal(share.length, 2220);
+        const d = C.decodeKeyShare(share);
+        assert.equal(d.raw.length, 1665);
+        assert.equal(d.point.length, 97);
+        assert.equal(d.point[0], 0x04);
+        assert.equal(d.kemPart.length, 1568);
+    }
+});
+
+test('decodeKeyShare: rejects malformed shares before WebCrypto / ML-KEM', async () => {
+    const good = await C.exportReceiverShare(await C.generateKeyPair());
+    assert.throws(() => C.decodeKeyShare('not base64!'));
+    assert.throws(() => C.decodeKeyShare('A'.repeat(4000)));
+    assert.throws(() => C.decodeKeyShare(12));
+    // right length but compressed-point prefix instead of 0x04
+    const raw = Buffer.from(good, 'base64');
+    raw[0] = 0x02;
+    assert.throws(() => C.decodeKeyShare(raw.toString('base64')));
+    // a protocol-3 style bare P-256 point (65 bytes) is refused
+    assert.throws(() => C.decodeKeyShare(Buffer.alloc(65, 4).toString('base64')));
+});
+
+test('senderSession: refuses a receiver ML-KEM key failing the FIPS 203 modulus check', async () => {
+    const raw = Buffer.from(await C.exportReceiverShare(await C.generateKeyPair()), 'base64');
+    raw.fill(0xff, 97, 97 + 384); // first polynomial coefficients >= q
+    const kpS = await C.generateKeyPair();
+    await assert.rejects(() => C.senderSession(kpS, raw.toString('base64'), C.generateQrSecret()));
+});
+
+test('senderSession: refuses a P-384 point that is not on the curve', async () => {
+    const raw = Buffer.from(await C.exportReceiverShare(await C.generateKeyPair()), 'base64');
+    raw[96] ^= 1; // flip a bit of Y
+    const kpS = await C.generateKeyPair();
+    await assert.rejects(() => C.senderSession(kpS, raw.toString('base64'), C.generateQrSecret()));
 });
 
 // ---- QR secret K ----
@@ -126,35 +155,98 @@ test('key-confirm: a different K on one side changes the keys (confirm fails)', 
     assert.equal(await receiver.openKeyConfirm('sender-to-receiver', s2r), false);
 });
 
-test('key-confirm: swapped public-key order fails', async () => {
-    // Same ECDH secret and K, but the sender binds the keys in the wrong
-    // role order: the master key differs, so the confirm must not open.
+/** Fixed-size random bytes, as Uint8Array (Buffer is a view too, but keep it plain). */
+const rnd = (n) => new Uint8Array(C.getRandomBytes(n));
+
+/** Two deriveSessionKeys bindings that agree, for the low-level tests below. */
+function sameBinding() {
+    return {
+        ecdhSecret: rnd(48), kemSecret: rnd(32),
+        receiverShare: rnd(1665), senderShare: rnd(1665),
+        qrSecret: C.generateQrSecret(),
+    };
+}
+
+async function confirmOpens(bindingA, bindingB) {
+    const a = await C.deriveSessionKeys(bindingA);
+    const b = await C.deriveSessionKeys(bindingB);
+    return b.openKeyConfirm('sender-to-receiver', await a.sealKeyConfirm('sender-to-receiver'));
+}
+
+test('deriveSessionKeys: both hybrid halves feed the master (either one differing fails)', async () => {
+    const base = sameBinding();
+    assert.equal(await confirmOpens(base, { ...base }), true);
+    // An attacker who breaks P-384 (knows ecdhSecret) still lacks the
+    // ML-KEM secret, and vice versa.
+    assert.equal(await confirmOpens(base, { ...base, kemSecret: rnd(32) }), false);
+    assert.equal(await confirmOpens(base, { ...base, ecdhSecret: rnd(48) }), false);
+});
+
+test('deriveSessionKeys: swapped share order fails', async () => {
+    const base = sameBinding();
+    const swapped = { ...base, receiverShare: base.senderShare, senderShare: base.receiverShare };
+    assert.equal(await confirmOpens(base, swapped), false);
+});
+
+test('deriveSessionKeys: one flipped byte in either share fails (transcript binding)', async () => {
+    const base = sameBinding();
+    for (const field of ['receiverShare', 'senderShare']) {
+        const t = Uint8Array.from(base[field]);
+        t[1000] ^= 1; // inside the ML-KEM part, not just the point
+        assert.equal(await confirmOpens(base, { ...base, [field]: t }), false, field);
+    }
+});
+
+test('deriveSessionKeys: matches an independent HKDF of the documented key schedule', async () => {
+    // Recompute master and the sender-to-receiver confirm key with
+    // node:crypto from the formula in crypto.js, seal a confirm with it,
+    // and check WebSendCrypto opens it: pins label, suite id, transcript
+    // hash and K placement against accidental drift.
+    const b = sameBinding();
+    const label = 'WebSend-v4';
+    assert.equal(C.KDF_LABEL, label);
+    assert.equal(C.SUITE, 'P384+MLKEM1024');
+    const k = C.decodeQrSecret(b.qrSecret);
+    const transcript = createHash('sha256').update(b.receiverShare).update(b.senderShare).digest();
+    const master = Buffer.from(hkdfSync('sha256',
+        Buffer.concat([b.ecdhSecret, b.kemSecret]),
+        Buffer.concat([Buffer.from(label), k]),
+        Buffer.concat([Buffer.from(`${label}|P384+MLKEM1024|master|`), transcript]), 32));
+    const info = `${label}|key-confirm|sender-to-receiver`;
+    const confirmKey = Buffer.from(hkdfSync('sha256', master, Buffer.alloc(0), Buffer.from(info), 32));
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', confirmKey, iv);
+    const ct = Buffer.concat([iv, cipher.update(info), cipher.final(), cipher.getAuthTag()]);
+    const keys = await C.deriveSessionKeys(b);
+    assert.equal(await keys.openKeyConfirm('sender-to-receiver', ct.toString('base64')), true);
+});
+
+test('key-confirm: MITM-substituted key share fails even with the right K', async () => {
+    // The MITM answers the receiver with its own sender share and hands the
+    // sender its own receiver share. Even if M knew K, each honest side
+    // binds the shares it saw, so the confirms cannot line up.
+    const qrSecret = C.generateQrSecret();
     const kpR = await C.generateKeyPair();
     const kpS = await C.generateKeyPair();
-    const pubR = await C.exportPublicKey(kpR.publicKey);
-    const pubS = await C.exportPublicKey(kpS.publicKey);
-    const qrSecret = C.generateQrSecret();
-    const receiver = await C.deriveSessionKeys(kpR.privateKey, await C.importPublicKey(pubS),
-        { receiverPub: pubR, senderPub: pubS, qrSecret });
-    const sender = await C.deriveSessionKeys(kpS.privateKey, await C.importPublicKey(pubR),
-        { receiverPub: pubS, senderPub: pubR, qrSecret });
+    const kpM = await C.generateKeyPair();
+    const rShare = await C.exportReceiverShare(kpR);
+    const mShare = await C.exportReceiverShare(kpM);
+    const { keys: sender } = await C.senderSession(kpS, mShare, qrSecret);
+    const { senderShare: mToR } = await C.senderSession(kpM, rShare, qrSecret);
+    const receiver = await C.receiverSession(kpR, mToR, qrSecret);
     const s2r = await sender.sealKeyConfirm('sender-to-receiver');
     assert.equal(await receiver.openKeyConfirm('sender-to-receiver', s2r), false);
 });
 
-test('key-confirm: MITM-substituted public key fails even with the right K', async () => {
-    // The MITM relays its own key M to the receiver as "sender" and to the
-    // sender as "receiver". Even if M somehow knew K, each honest side binds
-    // the keys it saw, so the confirms cannot line up across the two halves.
-    const kpR = await C.generateKeyPair();
-    const kpS = await C.generateKeyPair();
-    const kpM = await C.generateKeyPair();
-    const [pubR, pubS, pubM] = await Promise.all([kpR, kpS, kpM].map(k => C.exportPublicKey(k.publicKey)));
+test('key-confirm: a tampered ML-KEM ciphertext fails (implicit rejection)', async () => {
     const qrSecret = C.generateQrSecret();
-    const receiver = await C.deriveSessionKeys(kpR.privateKey, await C.importPublicKey(pubM),
-        { receiverPub: pubR, senderPub: pubM, qrSecret });
-    const sender = await C.deriveSessionKeys(kpS.privateKey, await C.importPublicKey(pubM),
-        { receiverPub: pubM, senderPub: pubS, qrSecret });
+    const kpR = await C.generateKeyPair();
+    const rShare = await C.exportReceiverShare(kpR);
+    const { senderShare, keys: sender } = await C.senderSession(await C.generateKeyPair(), rShare, qrSecret);
+    const raw = Buffer.from(senderShare, 'base64');
+    raw[500] ^= 1;
+    // Decapsulation does not throw: it yields an unrelated secret
+    const receiver = await C.receiverSession(kpR, raw.toString('base64'), qrSecret);
     const s2r = await sender.sealKeyConfirm('sender-to-receiver');
     assert.equal(await receiver.openKeyConfirm('sender-to-receiver', s2r), false);
 });
@@ -171,14 +263,12 @@ test('key-confirm: garbage and tampered ciphertexts are rejected', async () => {
 });
 
 test('deriveSessionKeys: refuses a missing or malformed binding', async () => {
-    const kp = await C.generateKeyPair();
-    const pub = await C.exportPublicKey(kp.publicKey);
-    const imported = await C.importPublicKey(pub);
-    await assert.rejects(() => C.deriveSessionKeys(kp.privateKey, imported));
-    await assert.rejects(() => C.deriveSessionKeys(kp.privateKey, imported,
-        { receiverPub: pub, senderPub: pub, qrSecret: 'tooshort' }));
-    await assert.rejects(() => C.deriveSessionKeys(kp.privateKey, imported,
-        { receiverPub: pub, senderPub: 'x', qrSecret: C.generateQrSecret() }));
+    const good = sameBinding();
+    await assert.rejects(() => C.deriveSessionKeys());
+    await assert.rejects(() => C.deriveSessionKeys({ ...good, qrSecret: 'tooshort' }));
+    await assert.rejects(() => C.deriveSessionKeys({ ...good, senderShare: rnd(65) }));
+    await assert.rejects(() => C.deriveSessionKeys({ ...good, ecdhSecret: rnd(32) }));
+    await assert.rejects(() => C.deriveSessionKeys({ ...good, kemSecret: 'x' }));
 });
 
 test('deriveFileKey: K changes the file key', async () => {

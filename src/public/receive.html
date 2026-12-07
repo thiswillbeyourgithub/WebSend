@@ -114,14 +114,15 @@
     </div>
 
     <script src="/js/eruda-loader.js" integrity="sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13"></script>
-    <script src="/js/i18n.js" integrity="sha384-kA0MKYtUv1BsFRljRwCMP6CHchs3whz5MY6l3PvaEYi1c6KO/I6BpJnifXIFyyMB"></script>
+    <script src="/js/i18n.js" integrity="sha384-K7BqI2+fbvsuAnFwbcp69vj3aUI6c2yM/K9z/93RFhSRN/3A0rsWR5P+PHOyPVIE"></script>
     <script src="/js/logger.js" integrity="sha384-On0d9/0CRbEtQ7SlNbgqhKHb8kBO/gbaDiUSLWn5UIVp4Rs+ioS05TSuPsi4cNUF"></script>
     <script src="/js/sidebar.js" integrity="sha384-NIAxgFpCiKxMztVPINLp4nIsI01Cm7Z5ICOsouZAgXMoIJKINRvUrg/SB9bggSpb"></script>
     <script src="/js/transfer-stats.js" integrity="sha384-lu/ExktJtW6HNhT7a3EcrFnLSTRgHsnmhSyokfXeb8ZfsBAeucSXRAMLoUWNWHXg"></script>
     <script src="/js/wake-lock.js" integrity="sha384-EFvkQ0W+iVPn5Kd7naYcp+EFfROXvsHeQU5LwMd8vGEKYm6Ajf2BWmFsFZWDJJa7"></script>
-    <script src="/js/crypto.js" integrity="sha384-G74DcIlH2bRx/YKEyggb5VZNLW9jElsw1ZT5UVJUO9AUUAf7wCXF1+cjJYLcNYWP"></script>
-    <script src="/js/protocol.js" integrity="sha384-LE0iOi8IShROJbEgdbNuiMt0Itu8h2aX3dxgS9OzhgWcgCeSEodO3BFmVVxfdKkN"></script>
-    <script src="/js/pairing.js" crossorigin="anonymous" integrity="sha384-GGKjPIamg18AyuJ/6WUjVm3o84IwmH4AW4pE99YkszhjB1o4++PdZ8WFOmsUo6k/"></script>
+    <script src="/js/noble-ml-kem1024.js" integrity="sha384-dfNBobEs+vzUyp72RNyk3R8iiSU7n7HAV6gzD95pKK9UEQf7Jbba/UwZ9rzBLMLM"></script>
+    <script src="/js/crypto.js" integrity="sha384-ZIgytDUEaRxkRlT/vX/3UUGdNeJRPAKUb/Aci22Tga5FvczryMAiXPpacBmEbBeP"></script>
+    <script src="/js/protocol.js" integrity="sha384-EX/4gwiQ2//wiPoq9ypn7paFWw0Put69BHBjAKpIh4HZFICPQu4Ve697daZYkzI0"></script>
+    <script src="/js/pairing.js" crossorigin="anonymous" integrity="sha384-jK5tg1rK6tLbs1fvcyUw2aihK5YPdqS9RvdPuQ4RX3WgSHwSYc2rlqtNSPQprVK8"></script>
     <script src="/js/webrtc.js" integrity="sha384-HJ/v/3mG/hyisilr1BxkrF0PsJDzaCr+6P/ScK179IqegdUGh063zv0TGyhBDZhh"></script>
     <script src="/js/transport-assembler.js" integrity="sha384-UCZoJWT8EYqihn3Wsw1PE/M5u+eXT5QMZY2Rvs2ezp2c6HeHXvQLhes/dsoslCIU"></script>
     <script src="/js/segment-stream.js" integrity="sha384-vYPirWIlAZuqrya8JHRylowxpn1RbvWAk0pe/MYpISoweEkzL21qRY+VXO29UVMk"></script>
@@ -533,7 +534,7 @@
                 await waitForDataChannel();
 
                 // Send our public key to the sender
-                const publicKeyB64 = await WebSendCrypto.exportPublicKey(keyPair.publicKey);
+                const publicKeyB64 = await WebSendCrypto.exportReceiverShare(keyPair);
                 const sent = await sendMessageWithRetry(Protocol.build.publicKey(publicKeyB64), 'public-key');
                 if (sent) {
                     logger.info('Sent public key to sender');
@@ -672,7 +673,7 @@
             // handleSenderPublicKey).
             try {
                 if (keyPair && rtc) {
-                    const publicKeyB64 = await WebSendCrypto.exportPublicKey(keyPair.publicKey);
+                    const publicKeyB64 = await WebSendCrypto.exportReceiverShare(keyPair);
                     await sendMessageWithRetry(Protocol.build.publicKey(publicKeyB64), 'public-key (reconnect)');
                 }
             } catch (e) {

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { loadBrowserModule } from '../support/load-browser-module.mjs';
-import { loadPairingWindow } from '../support/pairing-peers.mjs';
+import { loadPairingWindow, freshSenderKeyMsg } from '../support/pairing-peers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const base = await loadPairingWindow();
@@ -59,16 +59,15 @@ async function setup({ senderK } = {}) {
     });
     const sender = Pairing.create({ role: 'sender', keyPair: kpS, qrSecret: senderK || K });
     live.push(() => { session.dispose(); sender.reset(); });
-    const rPubMsg = P.build.publicKey(await C.exportPublicKey(kpR.publicKey));
-    const sPubMsg = P.build.senderPublicKey(await C.exportPublicKey(kpS.publicKey));
+    const rPubMsg = P.build.publicKey(await C.exportReceiverShare(kpR));
     const deliver = (m) => session.onMessage(JSON.stringify(m));
-    return { session, sender, sent, saved, io, rPubMsg, sPubMsg, deliver, K };
+    return { session, sender, sent, saved, io, rPubMsg, deliver, K };
 }
 
 /** Run the full exchange: both public keys, then both key-confirms. */
 async function handshake(t) {
     const sRes = await t.sender.acceptPeerKey(t.rPubMsg);
-    await t.deliver(t.sPubMsg);
+    await t.deliver(sRes.keyMsg);
     const rConfirm = t.sent.find((m) => m.type === 'key-confirm');
     assert.ok(rConfirm, 'CLI answers the sender key with its key-confirm');
     await t.sender.handleKeyConfirm(rConfirm);
@@ -130,8 +129,7 @@ test('a new sender key mid-session drops the binding until a fresh confirm', asy
     await handshake(t);
     assert.equal(t.session.isBound(), true);
 
-    const other = await C.generateKeyPair();
-    await t.deliver(P.build.senderPublicKey(await C.exportPublicKey(other.publicKey)));
+    await t.deliver(await freshSenderKeyMsg(base, t.rPubMsg.key));
     assert.equal(t.session.isBound(), false);
     await t.session.onMessage(new Uint8Array(32).buffer);
     assert.equal(t.io.done[0].abusive, true, 'binary after re-key is refused');
@@ -139,7 +137,7 @@ test('a new sender key mid-session drops the binding until a fresh confirm', asy
 
 test('a protocol version mismatch closes without deriving', async () => {
     const t = await setup();
-    await t.deliver({ ...t.sPubMsg, protocolVersion: P.VERSION + 1 });
+    await t.deliver({ ...(await freshSenderKeyMsg(base, t.rPubMsg.key)), protocolVersion: P.VERSION + 1 });
     assert.equal(t.io.closed, 1);
     assert.ok(!t.sent.some((m) => m.type === 'key-confirm'));
 });
