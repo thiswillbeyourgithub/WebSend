@@ -22,6 +22,7 @@ const read = (rel) => readFileSync(path.join(SRC, rel), 'utf8');
 const CLIENT_ZIP_SHA256 = {
   '2.4.5': '779bd285f37baad3a84732579181ddd5611de562dafced6e573bca7efa476a44',
   '2.5.1': '28c957c53d8e5290951d4b45ccff8ab8c9c37219da08b9d537bbdd595a75706d',
+  '2.6.0': 'eee40269d2e98954ce2e50e760e7af09639f725dc3fa224b3e2870aa7dcfb8c2',
 };
 
 // Per npm package: its name in the README table, and the version actually

@@ -491,7 +491,7 @@ All client-side libraries are vendored directly in the repository (no CDN at run
 | [qrcode.js](https://github.com/soldair/node-qrcode) | 1.5.4 | MIT | QR code generation |
 | [jsQR](https://github.com/cozmo/jsQR) | 1.4.0 | Apache-2.0 | QR code scanning |
 | [noble-post-quantum](https://github.com/paulmillr/noble-post-quantum) | 0.7.1 | MIT | ML-KEM-1024 (FIPS 203) for the hybrid post-quantum E2E key exchange (`ml_kem1024` only, bundled with `@noble/hashes` into `src/public/js/noble-ml-kem1024.js` via esbuild IIFE, exposes a frozen `window.NobleMlKem`) |
-| [client-zip](https://github.com/Touffy/client-zip) | 2.5.1 | MIT | ZIP export |
+| [client-zip](https://github.com/Touffy/client-zip) | 2.6.0 | MIT | ZIP export |
 | [scribe.js-ocr](https://github.com/scribeocr/scribe.js) | 0.18.3 | AGPL-3.0 | OCR engine (preloaded in background; bundles Tesseract WASM and its own PDF renderer) |
 | [Tesseract trained data](https://github.com/tesseract-ocr/tessdata) | — | Apache-2.0 | `eng` + `fra` language models, served locally |
 | [eruda](https://github.com/liriliri/eruda) | 3.4.3 | MIT | Mobile devtools console (on-demand) |
