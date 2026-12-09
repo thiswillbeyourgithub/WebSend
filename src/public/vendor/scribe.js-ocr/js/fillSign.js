@@ -41,14 +41,14 @@ export const isFillTextLine = (line) => line.words.length > 0 && line.words.ever
  * @param {bbox} [prevBbox] - The row's extent before a move/resize, so stale words are swept from the old location too.
  */
 export function syncFillText(doc, n, row, prevBbox) {
-  // A document that has not loaded replaces every page when it does, so the row is noted there and its words are lifted again then.
-  if (doc._seeded) {
-    const noted = doc._seeded.fillText.get(row) ?? { n, swept: [] };
+  if (doc._textMissing) {
+    const noted = doc._liftsOwed.fillText.get(row) ?? { n, swept: [] };
     noted.swept.push({ ...row.bbox });
     if (prevBbox) noted.swept.push({ ...prevBbox });
-    doc._seeded.fillText.set(row, noted);
+    doc._liftsOwed.fillText.set(row, noted);
   }
-  const pageObj = doc.ocr.active?.[n];
+  // Load detail before splicing page.lines, since decodeDetailRecord matches words by position.
+  const pageObj = doc.getPage(n, { detail: true });
   if (!pageObj) return;
 
   const pad = 2;
@@ -225,18 +225,18 @@ export function addInk(doc, n, item) {
  * @param {import('./containers/scribeDoc.js').ScribeDoc} doc
  * @param {number} n
  * @param {{ bbox: bbox, imageData: string }} item - `imageData` is a PNG or JPEG data URL.
- * @returns {AnnotationStamp}
+ * @returns {AnnotationScribeFillSignImage}
  */
-export function addStamp(doc, n, item) {
+export function addScribeFillSignImage(doc, n, item) {
   if (!item || !/^data:image\/(png|jpeg);base64,/.test(item.imageData || '')) {
-    throw new Error('addStamp requires a PNG or JPEG data URL.');
+    throw new Error('addScribeFillSignImage requires a PNG or JPEG data URL.');
   }
   if (!item.bbox || !(item.bbox.right > item.bbox.left) || !(item.bbox.bottom > item.bbox.top)) {
-    throw new Error('addStamp requires a bbox with positive width and height.');
+    throw new Error('addScribeFillSignImage requires a bbox with positive width and height.');
   }
-  /** @type {AnnotationStamp} */
+  /** @type {AnnotationScribeFillSignImage} */
   const row = {
-    type: 'stamp',
+    type: 'scribeFillSignImage',
     bbox: {
       left: item.bbox.left, top: item.bbox.top, right: item.bbox.right, bottom: item.bbox.bottom,
     },
@@ -310,15 +310,15 @@ const DETECT = {
   leaderPageNumGapEm: 2,
   // A ")" hugging the run's right end is a pleading-caption divider with the paren split into its own word.
   capParenGapEm: 0.5,
-  standaloneRuleWidthFrac: 0.4,
+  standaloneLineWidthFrac: 0.4,
   stackGapMinEm: 0.45,
   stackGapMaxEm: 4.6,
-  // Two mates make a group of three answer rows; decorative cover rules come in pairs.
+  // Two mates make a group of three answer rows; decorative cover lines come in pairs.
   stackMinMates: 2,
   promptLookbackEm: 2.5,
   segCaptionBandEm: 2.2,
   segClusterGapEm: 1.6,
-  // A caption names its field in a few short words; anything longer reads as a sentence under a rule.
+  // A caption names its field in a few short words; anything longer reads as a sentence under a line.
   segMaxClusterWords: 5,
   segMaxClusterChars: 42,
   segRowToleranceEm: 0.5,
@@ -355,7 +355,7 @@ const CHECKBOX_CODES = new Set([
  *   Targets in reading order, in page coordinates (the OCR frame).
  */
 export function detectFillTargets(doc, n, rejects) {
-  const pageObj = doc.ocr.active?.[n];
+  const pageObj = doc.pageStore.readOnlyPage(n, 'active', true);
   if (!pageObj) return [];
   const pageSizePt = doc.inputData?.pageStats?.[n]?.pageSize?.[0];
   const pxPerPt = pageSizePt > 0 ? pageObj.dims.width / pageSizePt : 300 / 72;
@@ -412,9 +412,10 @@ export function detectFillTargets(doc, n, rejects) {
       // A flattened form fill leaves the box glyph unchanged and puts the mark on top of it, as a separate text word ("X") or as drawn strokes.
       // Sibling empty-box glyphs are exempt because stacked box rows overlap typographically when the row pitch is tighter than the glyph's em box.
       const drawnBox = glyphInk.get(word.id) || word.bbox;
+      const drawnArea = (drawnBox.right - drawnBox.left) * (drawnBox.bottom - drawnBox.top);
       const covered = words.some((o) => {
         if (o === word) return false;
-        if (overArea(o.bbox, word.bbox) < w * h * DETECT.boxCoverFrac) return false;
+        if (overArea(o.bbox, drawnBox) < drawnArea * DETECT.boxCoverFrac) return false;
         const oc = [...o.text];
         return !(oc.length === 1 && CHECKBOX_CODES.has(oc[0].codePointAt(0)));
       }) || boxMarked(drawnBox);
@@ -501,9 +502,9 @@ export function detectFillTargets(doc, n, rejects) {
         if (kill) kill('underscore', 'caption-paren', bbox);
         return;
       }
-      // A wide run alone on its line is usually a decorative rule, as on brief covers and in caption blocks.
+      // A wide run alone on its line is usually a decorative line, as on brief covers and in caption blocks.
       // It stays a blank only in form context: stacked with sibling answer lines at row spacing, or directly under a line that ends like a prompt (":", "?", ")").
-      if (line.words.length === 1 && runW >= pageObj.dims.width * DETECT.standaloneRuleWidthFrac) {
+      if (line.words.length === 1 && runW >= pageObj.dims.width * DETECT.standaloneLineWidthFrac) {
         const stacked = underscoreOnlyLineTops.filter((t) => {
           const g = Math.abs(t - run.top);
           return g >= DETECT.stackGapMinEm * run.h && g <= DETECT.stackGapMaxEm * run.h;
@@ -520,7 +521,7 @@ export function detectFillTargets(doc, n, rejects) {
         }
         if (bestLast && /[:?)]$/.test(bestLast.text)) prompt = true;
         if (!stacked && !prompt) {
-          if (kill) kill('underscore', 'standalone-rule', bbox);
+          if (kill) kill('underscore', 'standalone-line', bbox);
           return;
         }
       }

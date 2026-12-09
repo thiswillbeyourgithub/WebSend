@@ -12,6 +12,7 @@ function skipMessage(type, err) {
 
 /**
  * Build the /Text reply objects for one parent annotation's comment thread.
+ * Each reply is followed by its own popup.
  * @param {AnnotationReply[]} replies
  * @param {number} parentObjNum
  * @param {string} rectStr - The parent's /Rect array contents.
@@ -23,23 +24,27 @@ function buildReplyObjects(replies, parentObjNum, rectStr, startObjNum, omitIden
   const objectTexts = [];
   const annotRefs = [];
   let objNum = startObjNum;
+  // A viewer that does not thread replies draws each one as a note of its own, so a reply gets a note's icon box and popup.
+  const [x0, , , y1] = rectStr.split(' ').map(Number);
   for (const reply of replies) {
+    const popupObjNum = objNum + 1;
     let str = `${objNum} 0 obj\n`;
     str += '<</Type /Annot /Subtype /Text';
-    // /IRT makes viewers present the reply inside the parent's thread rather than as its own page icon, so it can reuse the parent's /Rect.
-    str += ` /Rect [${rectStr}]`;
+    str += ` /Rect [${x0} ${y1 - 20} ${x0 + 20} ${y1}]`;
     str += ` /IRT ${parentObjNum} 0 R`;
     str += ` /Contents <${toUtf16BeHex(reply.text || '')}>`;
-    str += ' /Name /Comment /Open false /F 4';
+    str += ` /Name /Comment /Open false /F 4 /Popup ${popupObjNum} 0 R`;
     if (!omitIdentity && reply.author) str += ` /T <${toUtf16BeHex(reply.author)}>`;
     if (!omitIdentity && reply.createdAt) {
       const pdfDate = formatPdfDate(reply.createdAt);
       if (pdfDate) str += ` /CreationDate (${pdfDate})`;
     }
     str += '>>\nendobj\n\n';
-    annotRefs.push(`${objNum} 0 R`);
-    objectTexts.push(str);
-    objNum++;
+    const popupStr = `${popupObjNum} 0 obj\n<</Type /Annot /Subtype /Popup /Parent ${objNum} 0 R`
+      + ` /Rect [${x0 + 24} ${y1 - 120} ${x0 + 204} ${y1}] /Open false /F 28>>\nendobj\n\n`;
+    annotRefs.push(`${objNum} 0 R`, `${popupObjNum} 0 R`);
+    objectTexts.push(str, popupStr);
+    objNum += 2;
   }
   return { objectTexts, annotRefs };
 }
@@ -72,14 +77,12 @@ export function buildHighlightAnnotObjects(annotations, startObjNum, outputDims,
       str += `<</Type /Annot /Subtype /${subtype}`;
       str += ` /Rect [${annot.bbox.left} ${pdfRectBottom} ${annot.bbox.right} ${pdfRectTop}]`;
 
-      // QuadPoints per line. If the annotation omits /quads we fall back to a
-      // single quad matching the bbox so viewers still paint something.
+      const quads = annot.quadCorners
+        || [[annot.bbox.left, annot.bbox.top, annot.bbox.right, annot.bbox.top, annot.bbox.left, annot.bbox.bottom, annot.bbox.right, annot.bbox.bottom]];
       let quadPoints = '';
-      const quads = annot.quads || [annot.bbox];
       for (const q of quads) {
-        const qTop = outputDims.height - q.top;
-        const qBottom = outputDims.height - q.bottom;
-        quadPoints += `${q.left} ${qTop} ${q.right} ${qTop} ${q.left} ${qBottom} ${q.right} ${qBottom} `;
+        // Three decimals of a point, so a quad read back from this file is written with the same numbers again.
+        for (let k = 0; k < 8; k += 2) quadPoints += `${Math.round(q[k] * 1000) / 1000} ${Math.round((outputDims.height - q[k + 1]) * 1000) / 1000} `;
       }
       str += ` /QuadPoints [${quadPoints.trim()}]`;
 
@@ -117,6 +120,22 @@ export function buildHighlightAnnotObjects(annotations, startObjNum, outputDims,
 }
 
 /**
+ * Build a 20 pt square bbox for a `/Text` note icon in top-down page points.
+ * @param {number} x - Anchor x in points.
+ * @param {number} y - Anchor y in points from the top.
+ * @param {number} rotation - Displayed clockwise page rotation (0|90|180|270).
+ * @returns {bbox}
+ */
+export function textAnnotIconBox(x, y, rotation) {
+  // Place (x, y) at whichever corner lands top-left after rotation, matching both NoRotate display and pdfTextAnnotToAnnotation.
+  const left = rotation === 180 || rotation === 270 ? x - 20 : x;
+  const top = rotation === 90 || rotation === 180 ? y - 20 : y;
+  return {
+    left, top, right: left + 20, bottom: top + 20,
+  };
+}
+
+/**
  * Build the PDF objects for freestanding /Text annotations.
  * No /AP: viewers draw the /Name icon natively.
  * @param {AnnotationText[]} annotations
@@ -135,13 +154,16 @@ export function buildTextAnnotObjects(annotations, startObjNum, outputDims, warn
     try {
       const pdfRectTop = outputDims.height - annot.bbox.top;
       const pdfRectBottom = outputDims.height - annot.bbox.bottom;
+      const parentObjNum = objNum;
+      const popupObjNum = objNum + 1;
+      const open = annot.open ? 'true' : 'false';
 
-      let str = `${objNum} 0 obj\n`;
+      let str = `${parentObjNum} 0 obj\n`;
       str += '<</Type /Annot /Subtype /Text';
       str += ` /Rect [${annot.bbox.left} ${pdfRectBottom} ${annot.bbox.right} ${pdfRectTop}]`;
       str += ` /Contents <${toUtf16BeHex(annot.comment || '')}>`;
       str += ' /Name /Comment';
-      str += ` /Open ${annot.open ? 'true' : 'false'}`;
+      str += ` /Open ${open}`;
       if (annot.color) {
         const hex = annot.color.replace('#', '');
         const r = parseInt(hex.substring(0, 2), 16) / 255;
@@ -149,7 +171,8 @@ export function buildTextAnnotObjects(annotations, startObjNum, outputDims, warn
         const b = parseInt(hex.substring(4, 6), 16) / 255;
         str += ` /C [${r} ${g} ${b}]`;
       }
-      str += ' /F 4';
+      str += ' /F 28';
+      str += ` /Popup ${popupObjNum} 0 R`;
       if (!omitIdentity && annot.author) str += ` /T <${toUtf16BeHex(annot.author)}>`;
       if (!omitIdentity && annot.createdAt) {
         const pdfDate = formatPdfDate(annot.createdAt);
@@ -157,10 +180,13 @@ export function buildTextAnnotObjects(annotations, startObjNum, outputDims, warn
       }
       str += '>>\nendobj\n\n';
 
-      const parentObjNum = objNum;
-      annotRefs.push(`${objNum} 0 R`);
-      objectTexts.push(str);
-      objNum++;
+      // ISO 32000-2 12.5.6.14 makes /Popup optional, but viewers such as Apple Preview will not open a /Text note without one.
+      const popupStr = `${popupObjNum} 0 obj\n<</Type /Annot /Subtype /Popup /Parent ${parentObjNum} 0 R`
+        + ` /Rect [${annot.bbox.right + 4} ${pdfRectTop - 120} ${annot.bbox.right + 184} ${pdfRectTop}] /Open ${open} /F 28>>\nendobj\n\n`;
+
+      annotRefs.push(`${parentObjNum} 0 R`, `${popupObjNum} 0 R`);
+      objectTexts.push(str, popupStr);
+      objNum += 2;
       if (annot.replies && annot.replies.length > 0) {
         const rectStr = `${annot.bbox.left} ${pdfRectBottom} ${annot.bbox.right} ${pdfRectTop}`;
         const replyObjs = buildReplyObjects(annot.replies, parentObjNum, rectStr, objNum, omitIdentity);
@@ -416,140 +442,4 @@ export function buildShapeAnnotObjects(annotations, startObjNum, outputDims, war
   }
 
   return { objectTexts, annotRefs };
-}
-
-/**
- * Consolidates highlight annotations by using the OCR line/word structure.
- *
- * @param {Array<AnnotationHighlight>} pageAnnotations
- * @param {OcrPage} [pageObj]
- * @returns {Array<AnnotationHighlight>}
- */
-export function consolidateAnnotations(pageAnnotations, pageObj) {
-  if (pageAnnotations.length === 0 || !pageObj || pageObj.lines.length === 0) return [];
-
-  // The type is part of the key because a groupId alone is not unique across markup types:
-  // addHighlights numbers groups per call, so `hl-0` recurs for a highlight and an underline alike.
-  const groups = {};
-  for (let i = 0; i < pageAnnotations.length; i++) {
-    const annot = pageAnnotations[i];
-    const key = `${annot.type || 'highlight'}|${annot.groupId || `style_${annot.color}_${annot.opacity}`}`;
-    if (!groups[key]) {
-      groups[key] = {
-        type: annot.type, color: annot.color, opacity: annot.opacity, comment: annot.comment || '', author: annot.author, createdAt: annot.createdAt, replies: annot.replies, annotations: [],
-      };
-    }
-    groups[key].annotations.push(annot);
-  }
-
-  const result = [];
-
-  for (const groupKey of Object.keys(groups)) {
-    const group = groups[groupKey];
-
-    // For each line in the page, find which word indices are highlighted by any annotation in this group.
-    /** @type {Map<number, Set<number>>} */
-    const highlightedWords = new Map();
-    for (let li = 0; li < pageObj.lines.length; li++) {
-      const line = pageObj.lines[li];
-      for (let wi = 0; wi < line.words.length; wi++) {
-        const word = line.words[wi];
-        for (let ai = 0; ai < group.annotations.length; ai++) {
-          const annot = group.annotations[ai];
-          // Check if the annotation bbox overlaps with the word bbox.
-          if (!(annot.bbox.left < word.bbox.right && annot.bbox.right > word.bbox.left
-            && annot.bbox.top < word.bbox.bottom && annot.bbox.bottom > word.bbox.top)) continue;
-          // If annotation has quads, require overlap with at least one quad.
-          if (annot.quads) {
-            const matchesQuad = annot.quads.some((quad) => quad.left < word.bbox.right && quad.right > word.bbox.left
-              && quad.top < word.bbox.bottom && quad.bottom > word.bbox.top);
-            if (!matchesQuad) continue;
-          }
-          if (!highlightedWords.has(li)) highlightedWords.set(li, new Set());
-          /** @type {Set<number>} */ (highlightedWords.get(li)).add(wi);
-          break;
-        }
-      }
-    }
-
-    if (highlightedWords.size === 0) continue;
-
-    // For each line with highlighted words, split into runs of consecutive word indices.
-    // Each run produces one quad bbox.
-    /** @type {Array<{lineIndex: number, bbox: bbox}>} */
-    const lineQuads = [];
-    const sortedLineIndices = [...highlightedWords.keys()].sort((a, b) => a - b);
-
-    for (const li of sortedLineIndices) {
-      const wordSet = /** @type {Set<number>} */ (highlightedWords.get(li));
-      const wordIndices = [...wordSet].sort((a, b) => a - b);
-      const line = pageObj.lines[li];
-
-      let runStart = 0;
-      for (let i = 1; i <= wordIndices.length; i++) {
-        if (i === wordIndices.length || wordIndices[i] !== wordIndices[i - 1] + 1) {
-          // End of a consecutive run: merge bboxes of words in this run.
-          let left = line.words[wordIndices[runStart]].bbox.left;
-          let top = line.words[wordIndices[runStart]].bbox.top;
-          let right = line.words[wordIndices[runStart]].bbox.right;
-          let bottom = line.words[wordIndices[runStart]].bbox.bottom;
-          for (let j = runStart + 1; j < i; j++) {
-            const wb = line.words[wordIndices[j]].bbox;
-            left = Math.min(left, wb.left);
-            top = Math.min(top, wb.top);
-            right = Math.max(right, wb.right);
-            bottom = Math.max(bottom, wb.bottom);
-          }
-          lineQuads.push({
-            lineIndex: li,
-            bbox: {
-              left, top, right, bottom,
-            },
-          });
-          runStart = i;
-        }
-      }
-    }
-
-    // Merge quads from consecutive lines into multi-quad annotations.
-    // Separate runs on the same line remain separate annotations.
-    let currentQuads = [{ ...lineQuads[0].bbox }];
-    let currentBbox = { ...lineQuads[0].bbox };
-    let prevLineIndex = lineQuads[0].lineIndex;
-
-    for (let i = 1; i < lineQuads.length; i++) {
-      const isNextLine = lineQuads[i].lineIndex === prevLineIndex + 1;
-      if (isNextLine) {
-        currentQuads.push({ ...lineQuads[i].bbox });
-        currentBbox.left = Math.min(currentBbox.left, lineQuads[i].bbox.left);
-        currentBbox.top = Math.min(currentBbox.top, lineQuads[i].bbox.top);
-        currentBbox.right = Math.max(currentBbox.right, lineQuads[i].bbox.right);
-        currentBbox.bottom = Math.max(currentBbox.bottom, lineQuads[i].bbox.bottom);
-      } else {
-        const consolidated = {
-          bbox: currentBbox, quads: currentQuads, color: group.color, opacity: group.opacity, comment: group.comment, replies: group.replies,
-        };
-        // Propagate `type` through consolidation, or the writer re-defaults underline/strikeout to /Highlight.
-        if (group.type) consolidated.type = group.type;
-        result.push(consolidated);
-        currentQuads = [{ ...lineQuads[i].bbox }];
-        currentBbox = { ...lineQuads[i].bbox };
-      }
-      prevLineIndex = lineQuads[i].lineIndex;
-    }
-    const consolidated = {
-      bbox: currentBbox,
-      quads: currentQuads,
-      color: group.color,
-      opacity: group.opacity,
-      comment: group.comment,
-      author: group.author,
-      createdAt: group.createdAt,
-      replies: group.replies,
-    };
-    if (group.type) consolidated.type = group.type;
-    result.push(consolidated);
-  }
-
-  return result;
 }

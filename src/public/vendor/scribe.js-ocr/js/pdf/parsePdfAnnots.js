@@ -15,6 +15,7 @@ export const TEXT_ANNOT_ICON_PX = 24;
  * @property {'Highlight'|'Underline'|'StrikeOut'} subtype - PDF /Subtype: the text-markup kind.
  * @property {[number, number, number, number]} rect - /Rect in pts, bottom-left origin.
  * @property {number[]|null} quadPoints - /QuadPoints: flat array of 8*N floats, pts, bottom-left origin.
+ *   Each quad is listed as the text's upper left, upper right, lower left and lower right, whatever order the file used.
  * @property {[number, number, number]|null} color - /C normalized 0..1, or null if absent.
  * @property {number} opacity - /CA, defaults to 1 when absent.
  * @property {string} comment - /Contents text (UTF-16BE or PDFDocEncoding decoded), '' when absent.
@@ -131,7 +132,7 @@ const IRT_RE = /\/IRT\s+(\d+)\s+\d+\s+R/;
  * @param {import('./objectCache.js').ObjectCache} objCache
  * @returns {?{rootRef: number, rootText: string}}
  */
-function resolveReplyRoot(annotText, objCache) {
+export function resolveReplyRoot(annotText, objCache) {
   const annotKeys = scopeDictKeys(annotText);
   if (!/\/Subtype\s*\/Text\b/.test(annotKeys.keyText('Subtype'))) return null;
   // /RT /Group marks grouped markup, not a comment thread.
@@ -162,6 +163,38 @@ function resolveReplyRoot(annotText, objCache) {
 export function annotIsLiftedReply(annotText, objCache) {
   const root = resolveReplyRoot(annotText, objCache);
   return !!root && annotIsModelManaged(root.rootText, objCache);
+}
+
+/**
+ * Find `/Subtype /Popup` object numbers in `annotRefs` whose parent annotation is absent from `annotRefs`.
+ * @param {number[]} annotRefs - Annotation object numbers remaining on the page.
+ * @param {import('./objectCache.js').ObjectCache} objCache
+ * @returns {Set<number>}
+ */
+export function popupRefsWithoutParent(annotRefs, objCache) {
+  /** @type {Map<number, number>} */
+  const parentByPopup = new Map();
+  /** @type {number[]} */
+  const popups = [];
+  for (const ref of annotRefs) {
+    const annotText = objCache.getObjectText(ref);
+    if (!annotText) continue;
+    const annotKeys = scopeDictKeys(annotText);
+    if (/\/Subtype\s*\/Popup\b/.test(annotKeys.keyText('Subtype'))) {
+      popups.push(ref);
+      const parentMatch = /\/Parent\s+(\d+)\s+\d+\s+R/.exec(annotKeys.keyText('Parent'));
+      if (parentMatch) parentByPopup.set(ref, Number(parentMatch[1]));
+    } else {
+      // Some producers link only from the parent's /Popup entry and omit /Parent on the popup itself.
+      const popupMatch = /\/Popup\s+(\d+)\s+\d+\s+R/.exec(annotKeys.keyText('Popup'));
+      if (popupMatch && !parentByPopup.has(Number(popupMatch[1]))) parentByPopup.set(Number(popupMatch[1]), ref);
+    }
+  }
+  const present = new Set(annotRefs);
+  return new Set(popups.filter((ref) => {
+    const parent = parentByPopup.get(ref);
+    return parent === undefined || !present.has(parent);
+  }));
 }
 
 /**
@@ -261,12 +294,41 @@ function resolveLinkUri(annotText, objCache) {
  */
 
 /**
+ * @typedef {Object} PdfStampRaw
+ * @property {number} objNum
+ * @property {[number, number, number, number]} rect - /Rect in pts, bottom-left origin.
+ * @property {number} flags - Annotation flags (/F).
+ * @property {?string} name - /Name, a standard icon name or the producer's own identifier, with `#xx` escapes decoded. Null when absent.
+ * @property {string} subject - /Subj text, '' when absent.
+ * @property {string} comment - /Contents text, '' when absent.
+ * @property {string} author - /T text, '' when absent.
+ * @property {?string} createdAt - /CreationDate as UTC ISO-8601, null when absent or unparseable.
+ * @property {?number} popupRef - Object number of the /Popup annotation, null when absent.
+ * @property {AnnotationReply[]} [replies] - Lifted /IRT reply thread, oldest first.
+ */
+
+/**
+ * True when `annotText` is a visible `/Subtype /Stamp` annotation with a normal appearance (`/AP /N`).
+ * @param {string} annotText
+ * @param {import('./objectCache.js').ObjectCache} objCache
+ * @returns {boolean}
+ */
+function stampIsLiftable(annotText, objCache) {
+  const annotKeys = scopeDictKeys(annotText);
+  if (!/\/Subtype\s*\/Stamp\b/.test(annotKeys.keyText('Subtype'))) return false;
+  const flags = resolveIntValue(annotKeys.keyText('F'), 'F', objCache, 0);
+  if (flags & 1 || flags & 2 || flags & 32) return false;
+  const apText = resolveDictValue(annotKeys.keyText('AP'), 'AP', objCache);
+  return !!apText && scopeDictKeys(apText).has('N');
+}
+
+/**
  * Sorts a page's /Annots into the buckets the importer lifts, plus the refs of the remaining visible annotations.
- * Lifting a Widget into `widgets` does not remove it from `passthroughRefs`, so its source object still renders and survives export.
+ * Lifting a Widget into `widgets` or a stamp annotation into `stamps` does not remove it from `passthroughRefs`, so its source object still renders and survives export.
  * @param {import('./objectCache.js').ObjectCache} objCache
  * @param {string} pageObjText
  * @returns {{ highlights: PdfHighlightRaw[], freeTexts: PdfFreeTextRaw[], textAnnots: PdfTextAnnotRaw[],
- *   shapes: PdfShapeRaw[], redacts: PdfRedactRaw[], links: PdfLinkRaw[], widgets: PdfWidgetRaw[], passthroughRefs: number[] }}
+ *   shapes: PdfShapeRaw[], redacts: PdfRedactRaw[], links: PdfLinkRaw[], widgets: PdfWidgetRaw[], stamps: PdfStampRaw[], passthroughRefs: number[] }}
  */
 export function extractPdfAnnotations(objCache, pageObjText) {
   /** @type {PdfHighlightRaw[]} */
@@ -283,6 +345,8 @@ export function extractPdfAnnotations(objCache, pageObjText) {
   const links = [];
   /** @type {PdfWidgetRaw[]} */
   const widgets = [];
+  /** @type {PdfStampRaw[]} */
+  const stamps = [];
   /** @type {number[]} */
   const passthroughRefs = [];
 
@@ -290,12 +354,14 @@ export function extractPdfAnnotations(objCache, pageObjText) {
   const annotRefs = annotsContent ? [...annotsContent.matchAll(/(\d+)\s+\d+\s+R/g)].map((m) => Number(m[1])) : null;
   if (!annotRefs || annotRefs.length === 0) {
     return {
-      highlights, freeTexts, textAnnots, shapes, redacts, links, widgets, passthroughRefs,
+      highlights, freeTexts, textAnnots, shapes, redacts, links, widgets, stamps, passthroughRefs,
     };
   }
 
   /** @type {Map<number, Array<{objNum: number, text: string, author: string, createdAt: ?string}>>} */
   const repliesByRoot = new Map();
+  /** @type {Set<number>} */
+  const liftedRefs = new Set();
 
   for (const annotRef of annotRefs) {
     const annotText = objCache.getObjectText(annotRef);
@@ -305,7 +371,8 @@ export function extractPdfAnnotations(objCache, pageObjText) {
     if (!annotIsModelManaged(annotText, objCache)) {
       // Flags are ignored here: a reply is thread content, not a page icon.
       const root = resolveReplyRoot(annotText, objCache);
-      if (root && annotIsModelManaged(root.rootText, objCache)) {
+      const rootManaged = !!root && annotIsModelManaged(root.rootText, objCache);
+      if (root && (rootManaged || stampIsLiftable(root.rootText, objCache))) {
         const creationDateStr = parseAnnotPdfString(annotKeys, 'CreationDate', objCache);
         if (!repliesByRoot.has(root.rootRef)) repliesByRoot.set(root.rootRef, []);
         /** @type {Array<{objNum: number, text: string, author: string, createdAt: ?string}>} */ (repliesByRoot.get(root.rootRef)).push({
@@ -314,9 +381,37 @@ export function extractPdfAnnotations(objCache, pageObjText) {
           author: parseAnnotPdfString(annotKeys, 'T', objCache),
           createdAt: creationDateStr ? parsePdfDate(creationDateStr) : null,
         });
-        continue;
+        // A reply under a stamp annotation keeps its source object, like the annotation it answers, so it falls through to the passthrough set.
+        if (rootManaged) {
+          liftedRefs.add(annotRef);
+          continue;
+        }
       }
       const flags = resolveIntValue(annotKeys.keyText('F'), 'F', objCache, 0);
+
+      if (stampIsLiftable(annotText, objCache)) {
+        const sRectStr = resolveArrayValue(annotKeys.keyText('Rect'), 'Rect', objCache);
+        const sRectNums = sRectStr ? sRectStr.split(/\s+/).map(Number) : [];
+        if (sRectNums.length >= 4 && !sRectNums.slice(0, 4).some(Number.isNaN)) {
+          // Some producers write /Name as a string.
+          const nameToken = resolveNameValue(annotKeys.keyText('Name'), 'Name', objCache);
+          const name = nameToken != null ? nameToken.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+            : resolveStringValue(annotKeys.keyText('Name'), 'Name', objCache);
+          const popupMatch = /\/Popup\s+(\d+)\s+\d+\s+R/.exec(annotKeys.keyText('Popup'));
+          const sCreatedAt = parseAnnotPdfString(annotKeys, 'CreationDate', objCache);
+          stamps.push({
+            objNum: annotRef,
+            rect: [sRectNums[0], sRectNums[1], sRectNums[2], sRectNums[3]],
+            flags,
+            name: name || null,
+            subject: parseAnnotPdfString(annotKeys, 'Subj', objCache),
+            comment: parseAnnotPdfString(annotKeys, 'Contents', objCache),
+            author: parseAnnotPdfString(annotKeys, 'T', objCache),
+            createdAt: sCreatedAt ? parsePdfDate(sCreatedAt) : null,
+            popupRef: popupMatch ? Number(popupMatch[1]) : null,
+          });
+        }
+      }
 
       if (/\/Subtype\s*\/Widget\b/.test(annotKeys.keyText('Subtype'))) {
         try {
@@ -489,6 +584,7 @@ export function extractPdfAnnotations(objCache, pageObjText) {
       continue;
     }
 
+    liftedRefs.add(annotRef);
     const subtypeText = annotKeys.keyText('Subtype');
     const isFreeText = /\/Subtype\s*\/FreeText\b/.test(subtypeText);
     const isTextAnnot = /\/Subtype\s*\/Text\b/.test(subtypeText);
@@ -579,7 +675,29 @@ export function extractPdfAnnotations(objCache, pageObjText) {
     }
 
     const qpStr = resolveArrayValue(annotKeys.keyText('QuadPoints'), 'QuadPoints', objCache);
-    const quadPoints = qpStr ? qpStr.split(/\s+/).map(Number) : null;
+    // Writers list a quad's points in different orders: upper edge first, lower edge first, or around the perimeter.
+    // In each, text reads from the first point to the second (ISO 32000-2, 12.5.6.10).
+    /** @type {?number[]} */
+    let quadPoints = null;
+    if (qpStr) {
+      const raw = qpStr.split(/\s+/).map(Number);
+      quadPoints = [];
+      for (let qi = 0; qi + 7 < raw.length; qi += 8) {
+        const [x1, y1, x2, y2, x3, y3, x4, y4] = raw.slice(qi, qi + 8);
+        // Joined in sequence, the points cross between 2-3 and 4-1 when point 3 lies at point 1's end of the text, and do not when the quad is listed around its perimeter.
+        const side23 = (x3 - x2) * (y4 - y2) - (y3 - y2) * (x4 - x2);
+        const side23b = (x3 - x2) * (y1 - y2) - (y3 - y2) * (x1 - x2);
+        const side41 = (x1 - x4) * (y2 - y4) - (y1 - y4) * (x2 - x4);
+        const side41b = (x1 - x4) * (y3 - y4) - (y1 - y4) * (x3 - x4);
+        const crosses = side23 * side23b < 0 && side41 * side41b < 0;
+        const [ax, ay, bx, by] = crosses ? [x3, y3, x4, y4] : [x4, y4, x3, y3];
+        // Text is not mirrored, so the second edge lies above the first when it is to the left of the reading direction.
+        const above = (x2 - x1) * (ay - y1) - (y2 - y1) * (ax - x1);
+        if (!(Math.abs(above) + Math.abs((x2 - x1) * (by - y1) - (y2 - y1) * (bx - x1)) > 1e-6)) continue;
+        if (above > 0) quadPoints.push(ax, ay, bx, by, x1, y1, x2, y2);
+        else quadPoints.push(x1, y1, x2, y2, ax, ay, bx, by);
+      }
+    }
 
     const subtypeMatch = /\/Subtype\s*\/(Underline|StrikeOut)\b/.exec(subtypeText);
     const createdAtStr = parseAnnotPdfString(annotKeys, 'CreationDate', objCache);
@@ -597,7 +715,7 @@ export function extractPdfAnnotations(objCache, pageObjText) {
   }
 
   if (repliesByRoot.size > 0) {
-    for (const raws of [highlights, freeTexts, textAnnots, shapes]) {
+    for (const raws of [highlights, freeTexts, textAnnots, shapes, stamps]) {
       for (const raw of raws) {
         const found = repliesByRoot.get(raw.objNum);
         if (!found) continue;
@@ -619,8 +737,10 @@ export function extractPdfAnnotations(objCache, pageObjText) {
     }
   }
 
+  const orphanPopups = popupRefsWithoutParent(annotRefs.filter((ref) => !liftedRefs.has(ref)), objCache);
+
   return {
-    highlights, freeTexts, textAnnots, shapes, redacts, links, widgets, passthroughRefs,
+    highlights, freeTexts, textAnnots, shapes, redacts, links, widgets, stamps, passthroughRefs: passthroughRefs.filter((ref) => !orphanPopups.has(ref)),
   };
 }
 
@@ -717,19 +837,16 @@ export function pdfHighlightToAnnotation(raw, transform) {
   ];
   const bbox = bboxFromCorners(rectCorners);
 
-  // /QuadPoints — group into quads of 4 (x,y) points, transform each, compute bbox per quad.
-  /** @type {bbox[] | undefined} */
-  let quads;
-  if (raw.quadPoints && raw.quadPoints.length >= 8) {
-    quads = [];
+  /** @type {number[][]} */
+  const quadCorners = [];
+  if (raw.quadPoints) {
     for (let qi = 0; qi + 7 < raw.quadPoints.length; qi += 8) {
-      const corners = [
-        mapPoint(raw.quadPoints[qi], raw.quadPoints[qi + 1]),
-        mapPoint(raw.quadPoints[qi + 2], raw.quadPoints[qi + 3]),
-        mapPoint(raw.quadPoints[qi + 4], raw.quadPoints[qi + 5]),
-        mapPoint(raw.quadPoints[qi + 6], raw.quadPoints[qi + 7]),
-      ];
-      quads.push(bboxFromCorners(corners));
+      const quad = [];
+      for (let k = 0; k < 8; k += 2) {
+        const p = mapPoint(raw.quadPoints[qi + k], raw.quadPoints[qi + k + 1]);
+        quad.push(p.x, p.y);
+      }
+      quadCorners.push(quad);
     }
   }
 
@@ -748,7 +865,7 @@ export function pdfHighlightToAnnotation(raw, transform) {
   if (raw.author) annot.author = raw.author;
   if (raw.createdAt) annot.createdAt = raw.createdAt;
   if (raw.replies && raw.replies.length > 0) annot.replies = raw.replies;
-  if (quads && quads.length > 0) annot.quads = quads;
+  if (quadCorners.length > 0) annot.quadCorners = quadCorners;
   return annot;
 }
 

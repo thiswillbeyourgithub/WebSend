@@ -1,12 +1,16 @@
 import {
   extractDict, bytesToLatin1, findTopLevelKeyIndex, parseTopLevelPairs,
-  resolveIntValue, resolveNumValue, resolveNumArray, resolveNameValue, resolveArrayValue, resolveDictValue,
+  resolveIntValue, resolveNumValue, resolveNumArray, resolveNameValue, resolveArrayValue, resolveDictValue, scopeDictKeys,
 } from '../../pdf/pdfPrimitives.js';
 import { stripText } from '../../pdf/contentStream.js';
 import { patchPageContents, textPatchesTarget } from '../../pdf/textPatch.js';
-import { annotIsModelManaged, annotIsLiftedReply, linkAnnotIsLifted } from '../../pdf/parsePdfAnnots.js';
+import {
+  annotIsModelManaged, annotIsLiftedReply, linkAnnotIsLifted, popupRefsWithoutParent, resolveReplyRoot,
+} from '../../pdf/parsePdfAnnots.js';
+import { unchangedMarkupSources } from '../../addHighlights.js';
 import { encodeStreamObject } from './writePdfStreams.js';
 import { convertSinglePageForRegions } from './convertTextRegionsToPaths.js';
+import { textAnnotIconBox } from './writePdfAnnots.js';
 
 /**
  * Parse /Contents from a page dict, returning an array of indirect references to
@@ -71,7 +75,7 @@ export async function rewriteContentsStrippingInvisibleText(existingContentsRefs
 }
 
 /**
- * Strip invisible text and optionally convert per-glyph text inside the supplied user-space bboxes to vector paths via Form XObjects.
+ * Rewrite a page's content for an export.
  *
  * The returned `xobjEntries` and `formClones` must be merged into the page's /Resources/XObject dict.
  *
@@ -92,20 +96,25 @@ export async function rewriteContentsStrippingInvisibleText(existingContentsRefs
  *   A painted path is dropped when its hull falls inside an entry's rect and agrees with a site's extent, paint kind, and command count.
  * @param {?Array<TextPatch>} [params.textPatches]
  * @param {?Map<string, number>} [params.editFontRefs] - `/Tag` to font object of each substitute face the page's patches draw with.
+ * @param {boolean} params.stripInvisibleText - Whether to strip invisible (`Tr 3`) text before rewriting.
+ * @param {boolean} [params.reportOnly] - Return `skipped`, `removed`, and `walkedText` without writing stream objects.
  * @returns {Promise<{
  *   refs: string[],
  *   xobjEntries: Map<string, number>,
  *   formClones: Map<string, number>,
- *   skipped: Array<{fontObjNum: number, charCode: number, reason: string}>,
+ *   skipped: Array<{fontNum: number, charCode: number, reason: string}>,
+ *   removed?: Array<import('./convertTextRegionsToPaths.js').RedactRemoval>,
+ *   walkedText?: string,
  *   redactedFormNames?: ?Set<string>,
  *   deletedImageObjNums?: Set<number>,
+ *   deletedImageNames?: Set<string>,
  *   supersededContentObjNums?: number[],
  * }>}
  */
 export async function rewriteContentsStripAndConvert({
   existingContentsRefs, pageObjText, bboxes, conversionState,
   objCache, allocObjNum, pushObj, humanReadable, convertBrokenType3ToPaths = false,
-  redactBboxes = null, imageDeletes = null, pathDeletes = null, textPatches = null, editFontRefs = null,
+  redactBboxes = null, imageDeletes = null, pathDeletes = null, textPatches = null, editFontRefs = null, stripInvisibleText, reportOnly = false,
 }) {
   /** @type {Map<string, number>} */
   const emptyXobj = new Map();
@@ -155,7 +164,7 @@ export async function rewriteContentsStripAndConvert({
   const pagePatched = textPatchesTarget(textPatches, { kind: 'page' });
   const formPatchActive = !!textPatches && textPatches.some((r) => r.stream.kind === 'form');
   const merged = patchPageContents(parts, textPatches).text;
-  const { text: strippedText, dropped } = stripText(merged, { mode: 'invisible' });
+  const { text: strippedText, dropped } = stripInvisibleText ? stripText(merged, { mode: 'invisible' }) : { text: merged, dropped: false };
 
   // Silently skipping the redaction or edit would ship the content the user removed.
   if (redactBboxes && redactBboxes.length > 0 && !conversionState) {
@@ -180,7 +189,7 @@ export async function rewriteContentsStripAndConvert({
   let xobjEntries = emptyXobj;
   /** @type {Map<string, number>} */
   let formClones = emptyFormClones;
-  /** @type {Array<{fontObjNum: number, charCode: number, reason: string}>} */
+  /** @type {Array<{fontNum: number, charCode: number, reason: string}>} */
   let skipped = [];
   let converted = false;
   /** @type {?Set<string>} */
@@ -189,6 +198,8 @@ export async function rewriteContentsStripAndConvert({
   let deletedImageObjNums = new Set();
   /** @type {Set<string>} */
   let deletedImageNames = new Set();
+  /** @type {Array<import('./convertTextRegionsToPaths.js').RedactRemoval>} */
+  let removed = [];
 
   if (wantConvert) {
     const result = await convertSinglePageForRegions({
@@ -206,17 +217,25 @@ export async function rewriteContentsStripAndConvert({
       pathDeletes,
       textPatches,
       editFontRefs,
+      reportOnly,
     });
     if (result.skipped) skipped = result.skipped;
-    if (result.redactedFormNames) redactedFormNames = result.redactedFormNames;
-    if (result.deletedImageObjNums) deletedImageObjNums = result.deletedImageObjNums;
-    if (result.deletedImageNames) deletedImageNames = result.deletedImageNames;
+    if (result.removed) removed = result.removed;
     if (result.changed) {
-      if (result.text !== undefined) workingText = result.text;
-      if (result.xobjEntries) xobjEntries = result.xobjEntries;
-      if (result.formClones) formClones = result.formClones;
+      workingText = result.text;
+      xobjEntries = result.xobjEntries;
+      formClones = result.formClones;
+      redactedFormNames = result.redactedFormNames;
+      deletedImageObjNums = result.deletedImageObjNums;
+      deletedImageNames = result.deletedImageNames;
       converted = true;
     }
+  }
+
+  if (reportOnly) {
+    return {
+      refs: existingContentsRefs, xobjEntries, formClones, skipped, removed, walkedText: strippedText,
+    };
   }
 
   if (!dropped && !converted && !pagePatched) {
@@ -419,34 +438,59 @@ function collectSourceAnnotRefs(pageObjText, objCache) {
 }
 
 /**
+ * Unchanged text-markup rows whose source PDF annotation still sits on the page, mapped to source object number.
+ * @param {Array<Annotation>} pageAnnotations
+ * @param {?Array<{srcRef: number, row: AnnotationHighlight}>|undefined} markupSources
+ * @param {string} pageObjText
+ * @param {import('../../pdf/objectCache.js').ObjectCache} objCache
+ * @returns {Map<Annotation, number>}
+ */
+export function rowsLeftToSource(pageAnnotations, markupSources, pageObjText, objCache) {
+  const unchanged = unchangedMarkupSources(pageAnnotations, markupSources);
+  if (unchanged.size === 0) return unchanged;
+  const onPage = new Set(collectSourceAnnotRefs(pageObjText, objCache).map((ref) => parseInt(ref, 10)));
+  for (const [row, objNum] of unchanged) {
+    const annotText = onPage.has(objNum) ? objCache.getObjectText(objNum) : null;
+    if (!annotText || !/\/Subtype\s*\/(?:Highlight|Underline|StrikeOut)\b/.test(scopeDictKeys(annotText).keyText('Subtype'))) unchanged.delete(row);
+  }
+  return unchanged;
+}
+
+/**
  * True when the importer lifted this annotation into the editable model.
  * Export re-emits the lifted copy from there, so the source object must be dropped.
+ * @param {number} annotNum
  * @param {string} annotText
  * @param {import('../../pdf/objectCache.js').ObjectCache} objCache
  * @param {?{ nameDests: Map<string, string>, objNumToIndex: Map<number, number> }} linkDestInfo - Null keeps every source /Link, for a caller with no lifted links to re-emit.
+ * @param {?Set<number>} keptMarkupObjNums - Source text-markup object numbers kept in place with their replies.
  * @returns {boolean}
  */
-function annotIsLifted(annotText, objCache, linkDestInfo) {
+function annotIsLifted(annotNum, annotText, objCache, linkDestInfo, keptMarkupObjNums) {
+  if (keptMarkupObjNums && keptMarkupObjNums.size > 0) {
+    if (keptMarkupObjNums.has(annotNum)) return false;
+    const root = resolveReplyRoot(annotText, objCache);
+    if (root && keptMarkupObjNums.has(root.rootRef)) return false;
+  }
   return annotIsModelManaged(annotText, objCache) || annotIsLiftedReply(annotText, objCache)
     || (!!linkDestInfo && linkAnnotIsLifted(annotText, objCache, linkDestInfo));
 }
 
 /**
- * True when a page's source /Annots still holds annotations the importer lifted into the editable model.
- * A page whose lifted annotations were all deleted has none left to re-emit, so nothing else marks it as changed.
- * Copying it through verbatim would bring the deleted annotations back from the source array, so it must be rebuilt on this verdict alone.
+ * True when a page's source /Annots holds lifted annotations or parentless popups that export must strip.
  * @param {string} pageObjText
  * @param {import('../../pdf/objectCache.js').ObjectCache} objCache
  * @param {?{ nameDests: Map<string, string>, objNumToIndex: Map<number, number> }} linkDestInfo
+ * @param {?Set<number>} [keptMarkupObjNums=null] - Source text-markup annotations that stay in place.
  * @returns {boolean}
  */
-export function pageHasLiftedSourceAnnots(pageObjText, objCache, linkDestInfo) {
-  return collectSourceAnnotRefs(pageObjText, objCache).some((ref) => {
-    const m = /^(\d+)\s+\d+\s+R$/.exec(ref);
-    if (!m) return false;
-    const annotText = objCache.getObjectText(Number(m[1]));
-    return !!annotText && annotIsLifted(annotText, objCache, linkDestInfo);
+export function pageHasSourceAnnotsToDrop(pageObjText, objCache, linkDestInfo, keptMarkupObjNums = null) {
+  const annotNums = collectSourceAnnotRefs(pageObjText, objCache).map((ref) => parseInt(ref, 10));
+  const hasLifted = annotNums.some((num) => {
+    const annotText = objCache.getObjectText(num);
+    return !!annotText && annotIsLifted(num, annotText, objCache, linkDestInfo, keptMarkupObjNums);
   });
+  return hasLifted || popupRefsWithoutParent(annotNums, objCache).size > 0;
 }
 
 /**
@@ -474,11 +518,13 @@ export function pageHasLiftedSourceAnnots(pageObjText, objCache, linkDestInfo) {
  *   since export re-emits them from the document's annotations through `extraAnnotRefs`.
  *   Null (a raw-bytes utility call with no lifted annotations to re-emit) keeps every source link verbatim.
  * @param {?Set<number>} [dropAnnotObjNums=null] - Source annotation object numbers to omit from /Annots (flattened form widgets).
+ * @param {?Set<number>} [keptMarkupObjNums=null] - Source text-markup annotations that stay in /Annots with the replies under them.
+ *   The caller leaves their rows out of `extraAnnotRefs`.
  */
 export function buildReplacementPageDict(
   objNum, originalObjText, newContentsArray, resourcesObjNum, parentObjNum = null,
   extraAnnotRefs = [], objCache = null, keptPageObjNums = null, userRotation = 0,
-  redactRects = null, linkDestInfo = null, dropAnnotObjNums = null,
+  redactRects = null, linkDestInfo = null, dropAnnotObjNums = null, keptMarkupObjNums = null,
 ) {
   let dictStr = `${objNum} 0 obj\n<<`;
   dictStr += '/Type/Page';
@@ -551,8 +597,11 @@ export function buildReplacementPageDict(
       const m = /^(\d+)\s+\d+\s+R$/.exec(ref);
       if (!m) return true;
       const annotText = objCache.getObjectText(Number(m[1]));
-      return !annotText || !annotIsLifted(annotText, objCache, linkDestInfo);
+      return !annotText || !annotIsLifted(Number(m[1]), annotText, objCache, linkDestInfo, keptMarkupObjNums);
     });
+    // Run after every /Annots filter above so popups whose parent was redacted, flattened, or lifted are dropped too.
+    const orphanPopups = popupRefsWithoutParent(sourceAnnotRefs.map((ref) => parseInt(ref, 10)), objCache);
+    sourceAnnotRefs = sourceAnnotRefs.filter((ref) => !orphanPopups.has(parseInt(ref, 10)));
   }
   if (extraAnnotRefs.length > 0 || sourceAnnotRefs.length > 0) {
     if (extraAnnotRefs.length === 0 && annotsIndirectMatch && !objCache) {
@@ -609,9 +658,10 @@ export function buildReplacementPageDict(
  * @param {number} [pageW] - unrotated MediaBox width (points), used for the 180/270 reflections.
  * @param {number} [pageH] - unrotated MediaBox height (points), used for the 90/180 reflections.
  * @param {number} [rotScale] - uniform reading-to-points scale for a quarter turn: the unrotated MediaBox width divided by the pixel frame's height.
+ * @param {number} [userRotation] - user-applied page rotation (0|90|180|270), used to orient fixed-size note icon boxes.
  * @returns {Annotation}
  */
-export function overlayAnnotationBbox(annot, scaleX, scaleY, tx, ty, rotate = 0, pageW = 0, pageH = 0, rotScale = scaleX) {
+export function overlayAnnotationBbox(annot, scaleX, scaleY, tx, ty, rotate = 0, pageW = 0, pageH = 0, rotScale = scaleX, userRotation = 0) {
   // Map a reading-frame pixel (px, py) into the overlay page's frame: top-left origin, y-down, in unrotated MediaBox points.
   // The parser's reading frame is the post-rotation display frame, and the page keeps its /Rotate on export.
   // Rotated points are therefore mapped back into unrotated MediaBox space, where the viewer's /Rotate carries them onto the content.
@@ -639,7 +689,13 @@ export function overlayAnnotationBbox(annot, scaleX, scaleY, tx, ty, rotate = 0,
   const out = { ...annot };
   // Line/Polygon shapes carry geometry instead of a bbox.
   if (annot.bbox) out.bbox = transformBbox(annot.bbox);
-  if (annot.quads) out.quads = annot.quads.map(transformBbox);
+  // Scaling a note's 24 px UI box shrinks the PDF icon (to 5.76 pt at 300 DPI), so build a 20 pt box from its anchor.
+  if (annot.type === 'text') {
+    const [ax, ay] = mapPt(annot.bbox.left, annot.bbox.top);
+    out.bbox = textAnnotIconBox(ax, ay, (rotate + userRotation) % 360);
+  }
+  // Corner by corner, so a quad's first edge still runs along its text on a /Rotate page.
+  if (annot.quadCorners) out.quadCorners = annot.quadCorners.map(transformFlat);
   if (annot.points) out.points = transformFlat(annot.points);
   if (annot.vertices) out.vertices = transformFlat(annot.vertices);
   // FreeText font size lives in the same pixel frame as the bbox,

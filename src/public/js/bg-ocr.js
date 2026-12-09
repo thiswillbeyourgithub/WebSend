@@ -314,7 +314,9 @@
                     if (bgOcrAbortController.signal.aborted) { logger.info(`[BG-OCR] Aborted for image #${idx + 1}`); continue; }
 
                     // Clone OCR result data — use structuredClone to handle circular refs
-                    const pageData = bgOcrScribe.doc.ocr.active[0];
+                    // detail: true so the clone carries the character boxes
+                    // (the export rescales them and writes them to the PDF).
+                    const pageData = bgOcrScribe.doc.getPage(0, { detail: true });
                     const metrics = bgOcrScribe.doc.pageMetrics[0];
                     const clonedPage = structuredClone(pageData);
                     const clonedMetrics = structuredClone(metrics);

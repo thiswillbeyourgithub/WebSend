@@ -77,11 +77,15 @@ export async function initPdfWorker() {
 
     obj.loadPdfForParsing = wrap('loadPdfForParsing');
     obj.parsePdfPage = wrap('parsePdfPage');
+    obj.parsePdfPageRecords = wrap('parsePdfPageRecords');
+    obj.layoutPdfChunkRecords = wrap('layoutPdfChunkRecords');
     obj.parsePdfPageAnnotations = wrap('parsePdfPageAnnotations');
     obj.renderPdfPage = wrap('renderPdfPage');
+    obj.renderPdfAnnotation = wrap('renderPdfAnnotation');
     obj.getPdfFontBytes = wrap('getPdfFontBytes');
     obj.getPdfType3GlyphHashes = wrap('getPdfType3GlyphHashes');
     obj.getPdfLineState = wrap('getPdfLineState');
+    obj.getPdfRedactionReport = wrap('getPdfRedactionReport');
     obj.previewPdfTextEdit = wrap('previewPdfTextEdit');
     obj.applyPdfTextEdit = wrap('applyPdfTextEdit');
     obj.getPdfEmbeddedFileBytes = wrap('getPdfEmbeddedFileBytes');

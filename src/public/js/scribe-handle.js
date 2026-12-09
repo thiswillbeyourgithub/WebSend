@@ -63,7 +63,8 @@
         }
 
         // The underlying ScribeDoc. Callers read and patch per-page state:
-        // doc.ocr.active[n] (OcrPage), doc.pageMetrics[n].dims.
+        // doc.getPage(n, { detail: true }) (OcrPage), doc.insertParsedPage,
+        // doc.pageMetrics[n].dims.
         get doc() { return this._doc; }
         get isAlive() { return this._doc !== null; }
 

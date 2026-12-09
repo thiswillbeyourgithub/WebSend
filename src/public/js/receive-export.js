@@ -450,14 +450,17 @@
         // coordinates up to the original size and swap the original-quality
         // image in, so the PDF embeds the full-resolution page.
         const pageMetrics = scribe.doc.pageMetrics;
-        const ocrPages = scribe.doc.ocr.active;
         for (let i = 0; i < origFiles.length; i++) {
             const origBmp = await createImageBitmap(origFiles[i]);
             const origW = origBmp.width;
             const origH = origBmp.height;
             origBmp.close();
 
-            window.OcrRescale.rescaleOcrPage(ocrPages[i], pageMetrics[i], origW, origH);
+            // getPage is scribe's mutable read (the store re-encodes the page
+            // if it evicts it later). Fetched per page because scribe may
+            // evict a page while another one is read, invalidating old refs.
+            const ocrPage = scribe.doc.getPage(i, { detail: true });
+            window.OcrRescale.rescaleOcrPage(ocrPage, pageMetrics[i], origW, origH);
 
             await scribe.setPageImage(i, await fileToDataUrl(origFiles[i]));
         }
@@ -475,6 +478,9 @@
             return new File([blob], img.name || `image_${i}.jpg`, { type: blob.type });
         }));
     }
+
+    // Name of the scribe text layer holding the spliced background-OCR pages.
+    const CACHED_OCR_LAYER = 'WebSend cached OCR';
 
     // Splice cached OCR pages onto a scribe that's already imported origFiles.
     // Throws if any image lacks cached data — caller falls back to full OCR.
@@ -500,7 +506,10 @@
             // bg-ocr.js recognized each image alone, so every cached page
             // says it is page 0; renumber it to its slot in this document.
             cachedPage.n = i;
-            scribe.doc.ocr.active[i] = cachedPage;
+            // No recognize() ran on this doc, so there is no text layer yet:
+            // insertParsedPage creates (and activates) one, which exportData
+            // then reads. mainData: false because pageMetrics is patched below.
+            scribe.doc.insertParsedPage(i, cachedPage, { layer: CACHED_OCR_LAYER, mainData: false });
             pageMetrics[i].dims.width = origW;
             pageMetrics[i].dims.height = origH;
         }

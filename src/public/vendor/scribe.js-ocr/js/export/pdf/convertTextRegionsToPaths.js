@@ -1,5 +1,5 @@
 import {
-  getPageContentStreams, findFormXObjects, parseHiddenOCMCNames, isFormOCHidden,
+  getPageContentStreams, findFormXObjects, parseHiddenOCMCNames, isFormOCHidden, parseFormMatrix, parseFormBBox,
 } from '../../pdf/parsePdfUtils.js';
 import { parsePageImages, parseImageObject } from '../../pdf/parsePdfImages.js';
 import { _imageInfoToBitmap, _buildPngDataUrl } from '../../pdf/renderPdfPage.js';
@@ -8,7 +8,7 @@ import { ca } from '../../canvasAdapter.js';
 import { base64ToBytes } from '../../utils/imageUtils.js';
 import {
   bytesToLatin1, extractDict,
-  resolveNumArray, resolveNumValue, parseDictEntries, matMul, decodeTextCodes, mergeResources,
+  resolveNumValue, parseDictEntries, matMul, decodeTextCodes, mergeResources,
 } from '../../pdf/pdfPrimitives.js';
 import {
   tokenizeContentStream, serializeContentToken,
@@ -31,6 +31,7 @@ import {
 import { standardFontToCSS } from '../../pdf/fonts/standardFontMetrics.js';
 
 /** @typedef {import('../../font-parser/src/path.js').PathCommand} PathCommand */
+/** @typedef {import('../../pdf/parsePdfUtils.js').PDFToken} PDFToken */
 
 /**
  * Return the loaded supplemental opentype font backing a Base14 symbol family, or null.
@@ -391,19 +392,29 @@ function operandHasBytes(operand) {
  * @param {{type: string, value: any}} operand
  * @param {string} op - 'Tj' | 'TJ' | "'" | '"' (the last two flatten like Tj)
  * @param {ReadonlyArray<{bytes: number, low: number, high: number}> | null} codespaceRanges
- * @returns {Array<{type: 'code', value: number, numBytes: number} | {type: 'spacer', value: number}>}
+ * @returns {Array<{type: 'code', value: number, numBytes: number, elem: number, byte: number} | {type: 'spacer', value: number}>}
+ *   `elem` is the string's index in a `TJ` array (`0` for other show ops) and `byte` is the code's byte offset in that string.
  */
 function flattenTextOperandTyped(operand, op, codespaceRanges) {
-  /** @type {Array<{type: 'code', value: number, numBytes: number} | {type: 'spacer', value: number}>} */
+  /** @type {Array<{type: 'code', value: number, numBytes: number, elem: number, byte: number} | {type: 'spacer', value: number}>} */
   const out = [];
-  const consumeBytes = (bytes) => {
+  /**
+   * @param {string} bytes
+   * @param {number} elem
+   */
+  const consumeBytes = (bytes, elem) => {
+    let byte = 0;
     for (const { charCode, numBytes } of decodeTextCodes(bytes, codespaceRanges, 1)) {
-      out.push({ type: 'code', value: charCode, numBytes });
+      out.push({
+        type: 'code', value: charCode, numBytes, elem, byte,
+      });
+      byte += numBytes;
     }
   };
   if (op === 'TJ') {
     if (operand.type !== 'array') return out;
-    for (const elem of operand.value) {
+    for (let ei = 0; ei < operand.value.length; ei++) {
+      const elem = operand.value[ei];
       if (elem.type === 'number') {
         out.push({ type: 'spacer', value: elem.value });
       } else if (elem.type === 'hexstring') {
@@ -411,9 +422,9 @@ function flattenTextOperandTyped(operand, op, codespaceRanges) {
         for (let j = 0; j + 1 < elem.value.length; j += 2) {
           bytes += String.fromCharCode(parseInt(elem.value.substr(j, 2), 16));
         }
-        consumeBytes(bytes);
+        consumeBytes(bytes, ei);
       } else if (elem.type === 'string') {
-        consumeBytes(elem.value);
+        consumeBytes(elem.value, ei);
       }
     }
   } else if (operand.type === 'hexstring') {
@@ -421,9 +432,9 @@ function flattenTextOperandTyped(operand, op, codespaceRanges) {
     for (let j = 0; j + 1 < operand.value.length; j += 2) {
       bytes += String.fromCharCode(parseInt(operand.value.substr(j, 2), 16));
     }
-    consumeBytes(bytes);
+    consumeBytes(bytes, 0);
   } else if (operand.type === 'string') {
-    consumeBytes(operand.value);
+    consumeBytes(operand.value, 0);
   }
   return out;
 }
@@ -440,47 +451,73 @@ function codeToHex(code, numBytes) {
 }
 
 /**
+ * @typedef {{ name: string, alias: string | null, formObjNum: number, ctm: number[],
+ *   lw: number | null, dashActive: boolean, ml: number | null, clip: ?Array<number>,
+ *   textState: {tc: number, tw: number, tz: number, tl: number, tr: number, ts: number} }} FormInvocation
+ */
+
+/** @typedef {{ alias: string, name: string, objNum: number, ctm: number[], rects: Array<number> }} ImageInvocation */
+
+/**
+ * One piece of content removed from a stream by redaction rects.
+ * `rects` lists the indices of the rects that hit it, and `stream` is the Form XObject path (`''` on the page stream).
+ * `show` is an entire show operator in an unresolved font.
+ * `image` sets `whole` to the fallback reason when replaced outright instead of pixel-scrubbed.
+ * @typedef {{ kind: 'glyph', rects: Array<number>, fontNum: number, charCode: number, x: number, y: number, tok: number, elem: number, byte: number, stream?: string }
+ *   | { kind: 'show', rects: Array<number>, tok: number, stream?: string }
+ *   | { kind: 'path', rects: Array<number>, stream?: string }
+ *   | { kind: 'shading', rects: Array<number>, stream?: string }
+ *   | { kind: 'inlineImage', rects: Array<number>, stream?: string }
+ *   | { kind: 'image', rects: Array<number>, objNum: number, whole: ?('mask'|'no-rect'|'degenerate'|'unreadable'|'decode'), stream?: string }} RedactRemoval
+ */
+
+/**
  * Rewrite a page content stream replacing per-glyph text-show operations inside the supplied bboxes with inline outline fills (`q cm cm <ops> f Q`).
  *
  * A text object whose every show converted (or carried no string bytes) is removed wholly: no BT/ET, no text state or positioning ops, no spacer TJs.
  * Text objects that keep any bytes (region miss, gated Tr mode, unresolvable glyph, invisible-text layers) retain the full skeleton so the kept shows stay positioned.
+ * Under redaction, consecutive removed glyphs and positioning ops collapse into a single move or TJ offset.
  *
  * @param {string} streamText
  * @param {Map<string, FontBinding>} fontsByTag
  * @param {ReadonlyArray<ReadonlyArray<number>>} bboxes - Page-relative user-space bboxes [x0,y0,x1,y1]
  * @param {GlyphResolver} resolver
  * @param {{ initialCtm?: number[], parentXobjects?: Map<string, number> | null,
- *   targetFontObjNums?: Set<number> | null,
+ *   parentImages?: Map<string, number> | null,
+ *   targetFontNums?: Set<number> | null,
+ *   redactBboxes?: Array<[number, number, number, number]> | null,
+ *   formPatchActive?: boolean, markedContentProps?: Map<string, string> | null,
  *   initialLineWidth?: number | null, initialDashActive?: boolean, initialMiterLimit?: number | null,
  *   extGStates?: Map<string, {lw?: number, dash?: boolean, ml?: number}> | null,
  *   initialTextState?: {tc: number, tw: number, tz: number, tl: number, tr: number, ts: number} | null,
- *   hiddenOCMCNames?: Set<string> | null, humanReadable?: boolean }} [opts]
+ *   hiddenOCMCNames?: Set<string> | null, humanReadable?: boolean, initialClip?: Array<number> | null }} [opts]
  *   - `initialCtm`: starting CTM (defaults to identity).
  *     Used when recursing into a Form XObject so the form's content is hit-tested in page user space.
  *   - `parentXobjects`: in-scope Form XObject names -> objNum, used to identify Do calls that target a Form XObject for recursive conversion.
  *     Records appear in `formInvocations` on the return value.
- *   - `targetFontObjNums`: font object numbers whose glyphs are always converted (broken-Type3 fonts), independent of `bboxes`.
+ *   - `targetFontNums`: numbers of the fonts whose glyphs are always converted (broken-Type3 fonts), independent of `bboxes`.
  *   - `initialLineWidth`/`initialDashActive`/`initialMiterLimit`: pen state at stream start.
  *     Page streams start from the spec defaults (1 / false / 10).
  *     A recursed form inherits its caller's state as recorded at the Do site, with null meaning unknown (Tr 1/2 shows then stay verbatim).
  *   - `extGStates`: in-scope /ExtGState name -> stroke-relevant params, applied by `gs` ops.
  *     An unknown name degrades the pen state to unknown.
+ *   - `initialClip`: enclosing page-space bounding box of the clip active at stream start, or null when unknown.
  * @returns {{ ok: true, text: string, changed: boolean,
- *   usedXobj: Map<string, {fontObjNum: number, glyphIndex: number,
+ *   usedXobj: Map<string, {fontNum: number, glyphIndex: number,
  *     bbox: {xMin: number, yMin: number, xMax: number, yMax: number},
  *     formMatrix: number[], pathCommands: Array<any>,
  *     paintMode: string, evenOdd: boolean}>,
- *   skipped: Array<{fontObjNum: number, charCode: number, reason: string}>,
- *   formInvocations: Array<{name: string, formObjNum: number, ctm: number[],
- *     lw: number | null, dashActive: boolean, ml: number | null,
- *     textState: {tc: number, tw: number, tz: number, tl: number, tr: number, ts: number}}> }
+ *   skipped: Array<{fontNum: number, charCode: number, reason: string}>, removed: Array<RedactRemoval>,
+ *   formInvocations: Array<FormInvocation>, imageInvocations: Array<ImageInvocation>,
+ *   verbatimImageNames: Set<string>, imageDeleteDroppedNames: Set<string>,
+ *   imageDeleteKeptNames: Set<string>, imageDeleteDroppedObjNums: Set<number>, finalCtm: number[] }
  *   | { ok: false, reason: string }}
  *
- * @typedef {{ fontObjNum: number, widths: Map<number, number>, defaultWidth: number,
+ * @typedef {{ fontNum: number, widths: Map<number, number>, defaultWidth: number,
  *   verticalMode: boolean, codespaceRanges: ReadonlyArray<{bytes: number, low: number, high: number}> | null,
  *   charCodeToCID: Map<number, number> | null, isType0: boolean, isType3?: boolean }} FontBinding
  *
- * @typedef {(arg: { fontObjNum: number, charCode: number }) => { glyphIndex: number, formMatrix: number[],
+ * @typedef {(arg: { fontNum: number, charCode: number }) => { glyphIndex: number, formMatrix: number[],
  *   pathCommands: Array<any>, bbox: {xMin: number, yMin: number, xMax: number, yMax: number},
  *   paintMode?: string, evenOdd?: boolean, subAdvanceEm?: number } | { error: string }} GlyphResolver
  */
@@ -488,7 +525,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
   const initialCtm = opts.initialCtm || [1, 0, 0, 1, 0, 0];
   const parentXobjects = opts.parentXobjects || null;
   const parentImages = opts.parentImages || null;
-  const targetFontObjNums = opts.targetFontObjNums || null;
+  const targetFontNums = opts.targetFontNums || null;
   const extGStates = opts.extGStates || null;
   // A glyph overlapping any redaction rect (page user space) is dropped and replaced by an advance-mimicking spacer, never converted to a path.
   // Where a glyph also falls inside `bboxes`, redaction wins.
@@ -510,6 +547,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
       changed: false,
       usedXobj: new Map(),
       skipped: [],
+      removed: [],
       formInvocations: [],
       imageInvocations: [],
       verbatimImageNames: new Set(),
@@ -543,6 +581,10 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
   let tl = its ? its.tl : 0;
   let tr = its ? its.tr : 0;
   let ts = its ? its.ts : 0;
+  let heldMoves = /** @type {{ ops: Array<{tokens: Array<PDFToken>, op: string}>, kind: 'Td' | 'Tm', tx: number, ty: number, dirty: boolean } | null} */ (null);
+  let heldDisp = /** @type {{ d: number, vertical: boolean, dirty: boolean, ops: Array<{tokens: Array<PDFToken>, op: string}> } | null} */ (null);
+  /** The leading the output has, which lags `tl` while a TD sits in a held chain. */
+  let emittedTl = tl;
   const hiddenOCMCNames = opts.hiddenOCMCNames || null;
   /** @type {boolean[]} */
   const mcHiddenStack = [];
@@ -551,6 +593,8 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
   let currentFontTag = null;
   let currentFontSize = 0;
   let ctm = initialCtm.slice();
+  /** @type {?Array<number>} */
+  let clipBox = opts.initialClip || null;
   // A null width or miter limit means unknown, not absent, so the defaults apply only to a missing option.
   /** @type {number | null} */
   let lw = opts.initialLineWidth === undefined ? 1 : opts.initialLineWidth;
@@ -571,7 +615,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
   let pendingConverts = [];
 
   /**
-   * @type {Map<string, {fontObjNum: number, glyphIndex: number,
+   * @type {Map<string, {fontNum: number, glyphIndex: number,
    *   bbox: {xMin: number, yMin: number, xMax: number, yMax: number}, formMatrix: number[],
    *   pathCommands: Array<any>, paintMode: string, evenOdd: boolean}>}
    */
@@ -581,27 +625,43 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
    * @type {Map<string, string>}
    */
   const inlineBodyByTag = new Map();
-  /** @type {Array<{fontObjNum: number, charCode: number, reason: string}>} */
+  /** @type {Array<{fontNum: number, charCode: number, reason: string}>} */
   const skipped = [];
+  /** @type {Array<RedactRemoval>} */
+  const removed = [];
 
-  /**
-   * @type {Array<{name: string, formObjNum: number, ctm: number[], lw: number|null,
-   *   dashActive: boolean, ml: number|null,
-   *   textState: {tc: number, tw: number, tz: number, tl: number, tr: number, ts: number}}>}
-   */
+  /** @type {Array<FormInvocation>} */
   const formInvocations = [];
   let changed = false;
 
-  function emitVerbatim(opVal) {
-    for (let i = 0; i < operandBuf.length; i++) {
-      out.push(serializeContentToken(operandBuf[i]));
-      out.push(i + 1 < operandBuf.length ? ' ' : '\n');
-    }
-    if (operandBuf.length === 0 || !out[out.length - 1].endsWith('\n')) {
-      if (operandBuf.length > 0) out[out.length - 1] = ' ';
+  /**
+   * Write one operator with its operands.
+   * @param {ReadonlyArray<PDFToken>} operands
+   * @param {string} opVal
+   */
+  function writeOp(operands, opVal) {
+    for (let i = 0; i < operands.length; i++) {
+      out.push(serializeContentToken(operands[i]));
+      out.push(i + 1 < operands.length ? ' ' : '\n');
     }
     out.push(opVal);
     out.push('\n');
+  }
+
+  /**
+   * Flush held moves and displacements when no glyph was removed.
+   * @param {string} opVal
+   */
+  function flushCleanHeld(opVal) {
+    if (heldMoves && !heldMoves.dirty) flushHeldMoves();
+    // Keep clean TJ spacers held across mid-line color changes so they still merge with an adjacent redacted run.
+    if (heldDisp && !heldDisp.dirty && !PAINT_STATE_OPS.has(opVal)) flushHeldDisp();
+  }
+
+  /** @param {string} opVal */
+  function emitVerbatim(opVal) {
+    flushCleanHeld(opVal);
+    writeOp(/** @type {Array<PDFToken>} */ (operandBuf), opVal);
     operandBuf.length = 0;
   }
 
@@ -611,6 +671,8 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
    * @param {string} opVal
    */
   function emitPersistVerbatim(opVal) {
+    // Held text ops must land before the recorded range, or removal of the text object would keep them.
+    flushCleanHeld(opVal);
     const s = out.length;
     emitVerbatim(opVal);
     if (inBT && btStart >= 0) btPersist.push([s, out.length]);
@@ -627,9 +689,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
   function flushPendingConverts() {
     if (pendingConverts.length === 0) return;
     const persistStart = out.length;
-    // Bucket by shape tag, preserving first-seen order, so identical outline bodies land back-to-back for the deflate window to dedup.
-    /** @type {string[]} */
-    const order = [];
+    // Bucket by shape tag so identical outline bodies land back-to-back for the deflate window to dedup.
     /** @type {Map<string, Array<{xobjTag: string, M: number[], strokeW?: number}>>} */
     const buckets = new Map();
     for (const c of pendingConverts) {
@@ -637,11 +697,10 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
       if (!bucket) {
         bucket = [];
         buckets.set(c.xobjTag, bucket);
-        order.push(c.xobjTag);
       }
       bucket.push(c);
     }
-    for (const tag of order) {
+    for (const [tag, bucket] of buckets) {
       const info = usedXobj.get(tag);
       if (!info) continue;
       const fm = (Array.isArray(info.formMatrix) && info.formMatrix.length === 6)
@@ -657,7 +716,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         body = `${pathCommandsToOps(info.pathCommands)}${paintOp}\n`;
         inlineBodyByTag.set(tag, body);
       }
-      for (const c of buckets.get(tag)) {
+      for (const c of bucket) {
         if (commentGlyphs) out.push(`%${tag}\n`);
         out.push('q\n');
         // The pen width is glyph-space and was computed at queue time, so a later source `w` cannot skew it.
@@ -678,6 +737,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
    * Flush pending glyph converts from inside a text object.
    */
   function bounceFlushInBT() {
+    settleHeldAtEnd();
     // Paths are illegal inside a text object, so the flush must sit outside BT/ET.
     out.push('ET\n');
     flushPendingConverts();
@@ -708,6 +768,146 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         }
       }
     }
+  }
+
+  /** Write `TL` when a TD that was folded away left the output's leading behind. */
+  function syncLeading() {
+    if (emittedTl !== tl) {
+      out.push(`${fmt(tl)} TL\n`);
+      emittedTl = tl;
+    }
+  }
+
+  /** Write the held positioning operators. */
+  function flushHeldMoves() {
+    const h = heldMoves;
+    heldMoves = null;
+    if (!h) return;
+    if (!h.dirty) {
+      for (const o of h.ops) writeOp(o.tokens, o.op);
+      emittedTl = tl;
+      return;
+    }
+    if (h.kind === 'Tm') {
+      out.push(`${fmt(tlm[0], PDF_MATRIX_DECIMALS)} ${fmt(tlm[1], PDF_MATRIX_DECIMALS)} ${fmt(tlm[2], PDF_MATRIX_DECIMALS)} ${fmt(tlm[3], PDF_MATRIX_DECIMALS)} ${fmt(tlm[4], PDF_MATRIX_DECIMALS)} ${fmt(tlm[5], PDF_MATRIX_DECIMALS)} Tm\n`);
+    } else {
+      out.push(`${fmt(h.tx, PDF_MATRIX_DECIMALS)} ${fmt(h.ty, PDF_MATRIX_DECIMALS)} Td\n`);
+    }
+    syncLeading();
+  }
+
+  // Match applySpacerToMatrix, including its vertical tz scaling, so emitted spacers stay in sync with tm.
+  /**
+   * Convert a TJ spacer number into text-space displacement.
+   * @param {number} n
+   */
+  function spacerToDisp(n) {
+    return -n / 1000 * currentFontSize * tz / 100;
+  }
+  /**
+   * Convert a text-space displacement into a TJ spacer number, or null at zero scale.
+   * @param {number} d
+   */
+  function dispToSpacer(d) {
+    const k = currentFontSize * tz / 100;
+    return Math.abs(k) > 1e-12 ? -d * 1000 / k : null;
+  }
+
+  /**
+   * Hold a displacement for the next kept show.
+   * @param {number} d - text-space displacement
+   * @param {boolean} dirty - true when removed glyphs are part of it
+   * @param {boolean} vertical
+   * @param {Array<PDFToken> | null} operands
+   * @param {string | null} op
+   */
+  function holdDisplacement(d, dirty, vertical, operands, op) {
+    if (!heldDisp) {
+      heldDisp = {
+        d: 0, vertical, dirty: false, ops: [],
+      };
+    }
+    heldDisp.d += d;
+    heldDisp.vertical = vertical;
+    if (dirty) heldDisp.dirty = true;
+    else if (!heldDisp.dirty && operands && op) heldDisp.ops.push({ tokens: operands, op });
+  }
+
+  /** Write the held displacement after the chain it follows. */
+  function flushHeldDisp() {
+    const h = heldDisp;
+    heldDisp = null;
+    if (!h) return;
+    flushHeldMoves();
+    if (!h.dirty) {
+      for (const o of h.ops) writeOp(o.tokens, o.op);
+      return;
+    }
+    const s = dispToSpacer(h.d);
+    if (s !== null) out.push(`[${fmt(s)}] TJ\n`);
+  }
+
+  /** Settle the held displacement before a positioning operator. */
+  function settleDispBeforeMove() {
+    // Skip clean TJ spacers once heldMoves is dirty so they do not flush the folded move early.
+    if (heldDisp && !heldDisp.dirty && !(heldMoves && heldMoves.dirty)) flushHeldDisp();
+    heldDisp = null;
+  }
+
+  /**
+   * Hold a positioning operator instead of writing it.
+   * @param {string} op
+   * @param {number} tx
+   * @param {number} ty
+   */
+  function holdPositioning(op, tx, ty) {
+    settleDispBeforeMove();
+    if (!heldMoves) {
+      heldMoves = {
+        ops: [], kind: 'Td', tx: 0, ty: 0, dirty: false,
+      };
+    }
+    heldMoves.ops.push({ tokens: /** @type {Array<PDFToken>} */ (operandBuf.slice()), op });
+    if (op === 'Tm') heldMoves.kind = 'Tm';
+    else if (heldMoves.kind === 'Td') { heldMoves.tx += tx; heldMoves.ty += ty; }
+    operandBuf.length = 0;
+  }
+
+  /** Fold the next-line step of ' or " into the held chain. */
+  function foldLineStep() {
+    if (!heldMoves) {
+      heldMoves = {
+        ops: [], kind: 'Td', tx: 0, ty: 0, dirty: false,
+      };
+    }
+    heldMoves.ops.push({ tokens: [], op: 'T*' });
+    if (heldMoves.kind === 'Td') heldMoves.ty -= tl;
+    heldMoves.dirty = true;
+  }
+
+  /**
+   * Write a ' or " show as Tj, its next-line step having gone into the held chain.
+   * @param {string} op
+   * @param {number | null} aw
+   * @param {number | null} ac
+   */
+  function writeQuoteShowAsTj(op, aw, ac) {
+    if (op === '"' && aw !== null && ac !== null) {
+      out.push(`${fmt(aw)} Tw\n`);
+      out.push(`${fmt(ac)} Tc\n`);
+    }
+    const strTok = /** @type {PDFToken | undefined} */ (operandBuf[operandBuf.length - 1]);
+    if (strTok) writeOp([strTok], 'Tj');
+    operandBuf.length = 0;
+  }
+
+  /** Settle the held items where the text position dies, at ET or a bounce. */
+  function settleHeldAtEnd() {
+    if (heldMoves && heldMoves.dirty) heldMoves = null;
+    else flushHeldMoves();
+    if (heldDisp && !heldDisp.dirty) flushHeldDisp();
+    heldDisp = null;
+    syncLeading();
   }
 
   /**
@@ -775,7 +975,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
   /** @type {Map<string, string>} */
   const redactFormAliases = new Map();
   // Image invocations whose placed rect crosses a redact rect, aliased for the pixel scrub.
-  /** @type {Array<{alias: string, name: string, objNum: number, ctm: number[]}>} */
+  /** @type {Array<ImageInvocation>} */
   const imageInvocations = [];
   // A name that also paints outside every rect lands here, so its original /XObject entry survives the scrub.
   /** @type {Set<string>} */
@@ -793,12 +993,13 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
   let pathBuf = [];
   let pathIsClip = false;
   let pathBboxKnown = true;
+  let pathWritten = false;
   // Command count under the parser's expansion, where `re` counts 5 and a shorthand curve counts 1.
   // A deletePath site carries the parser's count as an identity signal, so this one must match it.
   let pathCmdCount = 0;
   let pbx0 = Infinity; let pby0 = Infinity; let pbx1 = -Infinity; let pby1 = -Infinity;
   const resetPathBuf = () => {
-    pathBuf = []; pathIsClip = false; pathBboxKnown = true; pathCmdCount = 0;
+    pathBuf = []; pathIsClip = false; pathBboxKnown = true; pathWritten = false; pathCmdCount = 0;
     pbx0 = Infinity; pby0 = Infinity; pbx1 = -Infinity; pby1 = -Infinity;
   };
   const flushPathBufVerbatim = () => {
@@ -806,7 +1007,8 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
     resetPathBuf();
   };
 
-  for (const tok of tokens) {
+  for (let ti = 0; ti < tokens.length; ti++) {
+    const tok = tokens[ti];
     if (tok.type !== 'operator') {
       if (imageDeletes && tok.type === 'inlineImage') {
         let dropDelete = false;
@@ -814,7 +1016,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
           if (imageDrawMatchesDelete(ctm, g, null)) { dropDelete = true; break; }
         }
         if (dropDelete) {
-          skipped.push({ fontObjNum: -1, charCode: -1, reason: 'imagedelete-dropped-inline-image' });
+          skipped.push({ fontNum: -1, charCode: -1, reason: 'imagedelete-dropped-inline-image' });
           changed = true;
           continue;
         }
@@ -828,7 +1030,8 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
           ix0 = Math.min(ix0, gx); iy0 = Math.min(iy0, gy); ix1 = Math.max(ix1, gx); iy1 = Math.max(iy1, gy);
         }
         if (redactBboxes.some((b) => ix0 < b[2] && ix1 > b[0] && iy0 < b[3] && iy1 > b[1])) {
-          skipped.push({ fontObjNum: -1, charCode: -1, reason: 'redact-dropped-inline-image' });
+          skipped.push({ fontNum: -1, charCode: -1, reason: 'redact-dropped-inline-image' });
+          removed.push({ kind: 'inlineImage', rects: redactBboxes.flatMap((b, i) => (ix0 < b[2] && ix1 > b[0] && iy0 < b[3] && iy1 > b[1] ? [i] : [])) });
           changed = true;
           continue;
         }
@@ -841,8 +1044,15 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
     // Bounce-flush before a paint-state change so the queued glyphs paint with their show-time state.
     if (inBT && pendingConverts.length > 0 && PAINT_STATE_OPS.has(op)) bounceFlushInBT();
 
-    // Vector-path redaction and path deletion run only outside BT, since paths are illegal inside a text object.
-    // A nonconforming in-BT path stays verbatim, and redaction's raster black box still covers it.
+    // Path operators are invalid inside a text object, so mark any open path state touched in BT as unmeasured.
+    if ((redactActive || pathDeletes) && inBT) {
+      if (PATH_CONSTRUCTION_OPS.has(op) || op === 'W' || op === 'W*') {
+        pathBboxKnown = false;
+        pathWritten = true;
+      } else if (PATH_PAINT_OPS.has(op)) {
+        resetPathBuf();
+      }
+    }
     if ((redactActive || pathDeletes) && !inBT) {
       if (PATH_CONSTRUCTION_OPS.has(op)) {
         const numsNeeded = op === 'c' ? 6 : (op === 'v' || op === 'y' || op === 're' ? 4 : (op === 'h' ? 0 : 2));
@@ -887,26 +1097,38 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         const intersects = pathBboxKnown && redactActive
           && redactBboxes.some((b) => pbx0 < b[2] && pbx1 > b[0] && pby0 < b[3] && pby1 > b[1]);
         const closes = op === 's' || op === 'b' || op === 'b*';
+        const pathPending = pathBuf.length > 0 || pathWritten;
+        if (redactActive && pathIsClip && pathBboxKnown && pbx0 <= pbx1) {
+          clipBox = clipBox
+            ? [Math.max(clipBox[0], pbx0), Math.max(clipBox[1], pby0), Math.min(clipBox[2], pbx1), Math.min(clipBox[3], pby1)]
+            : [pbx0, pby0, pbx1, pby1];
+        }
         let deleteHit = false;
-        if (pathDeletes && pathBboxKnown && op !== 'n' && pathBuf.length > 0) {
+        if (pathDeletes && pathBboxKnown && op !== 'n' && pathPending) {
           const paint = (op === 'S' || op === 's') ? 's' : (op === 'f' || op === 'F' || op === 'f*') ? 'f' : 'fs';
           const commands = pathCmdCount + (closes ? 1 : 0);
           for (const g of pathDeletes) {
             if (pathDrawMatchesDelete([pbx0, pby0, pbx1, pby1], g, paint, commands)) { deleteHit = true; break; }
           }
         }
-        if (!pathBboxKnown && pathBuf.length > 0) {
-          // Keeping an unverifiable path is safe: redaction's raster box still covers the rect, and a missed path delete is visible and recoverable.
-          skipped.push({ fontObjNum: -1, charCode: -1, reason: redactActive ? 'redact-unverifiable-path' : 'path-delete-unverifiable-path' });
+        if (!pathBboxKnown && pathPending) {
+          skipped.push({ fontNum: -1, charCode: -1, reason: redactActive ? 'redact-unverifiable-path' : 'path-delete-unverifiable-path' });
         }
-        if (op !== 'n' && !pathIsClip && (intersects || deleteHit) && pathBuf.length > 0) {
+        if (intersects && op !== 'n' && pathPending) {
+          const rects = [];
+          for (let i = 0; i < redactBboxes.length; i++) {
+            const b = redactBboxes[i];
+            if (pbx0 < b[2] && pbx1 > b[0] && pby0 < b[3] && pby1 > b[1]) rects.push(i);
+          }
+          removed.push({ kind: 'path', rects });
+        }
+        if (op !== 'n' && !pathIsClip && !pathWritten && (intersects || deleteHit) && pathBuf.length > 0) {
           resetPathBuf();
           operandBuf.length = 0;
           changed = true;
           continue;
         }
-        if (op !== 'n' && pathIsClip && deleteHit && pathBuf.length > 0) {
-          // Degrading the paint op to a no-paint op keeps the clip while the ink goes.
+        if (op !== 'n' && (pathIsClip || pathWritten) && (intersects || deleteHit) && pathPending) {
           // Close-variant paints close before painting, so `h` keeps the closed outline in the clip.
           flushPathBufVerbatim();
           out.push(closes ? 'h n\n' : 'n\n');
@@ -919,20 +1141,41 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         continue;
       }
       if (pathBuf.length > 0) {
-        // A nonconforming stream can interleave other ops mid-path, so flush the buffer verbatim first.
-        flushPathBufVerbatim();
+        // Flush buffered segments without calling resetPathBuf so the accumulated bbox survives until the paint op.
+        for (const s of pathBuf) out.push(s);
+        pathBuf = [];
+        pathWritten = true;
+      }
+    }
+
+    // `sh` carries no coordinates of its own and fills the active clipping path.
+    if (redactActive && op === 'sh') {
+      const rects = [];
+      for (let i = 0; i < redactBboxes.length; i++) {
+        const b = redactBboxes[i];
+        if (!clipBox || (clipBox[0] < b[2] && clipBox[2] > b[0] && clipBox[1] < b[3] && clipBox[3] > b[1])) rects.push(i);
+      }
+      if (rects.length > 0) {
+        removed.push({ kind: 'shading', rects });
+        operandBuf.length = 0;
+        changed = true;
+        continue;
       }
     }
 
     if (op === 'q') {
+      flushHeldMoves();
+      flushHeldDisp();
       flushPendingConverts();
       gsStack.push({
-        tc, tw, tz, tl, tr, ts, fontTag: currentFontTag, fontSize: currentFontSize, ctm: ctm.slice(), lw, dashActive, ml,
+        tc, tw, tz, tl, tr, ts, fontTag: currentFontTag, fontSize: currentFontSize, ctm: ctm.slice(), lw, dashActive, ml, clipBox,
       });
       emitPersistVerbatim(op);
       continue;
     }
     if (op === 'Q') {
+      flushHeldMoves();
+      flushHeldDisp();
       flushPendingConverts();
       const s = gsStack.pop();
       if (s) {
@@ -947,11 +1190,15 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         lw = s.lw;
         dashActive = s.dashActive;
         ml = s.ml;
+        clipBox = s.clipBox;
       }
+      emittedTl = tl;
       emitPersistVerbatim(op);
       continue;
     }
     if (op === 'cm') {
+      flushHeldMoves();
+      flushHeldDisp();
       flushPendingConverts();
       if (operandBuf.length >= 6) {
         const m = operandBuf.slice(operandBuf.length - 6).map((t) => t.value);
@@ -1004,6 +1251,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
     }
 
     if (op === 'BT') {
+      settleHeldAtEnd();
       inBT = true;
       tm = [1, 0, 0, 1, 0, 0];
       tlm = [1, 0, 0, 1, 0, 0];
@@ -1017,6 +1265,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
       continue;
     }
     if (op === 'ET') {
+      settleHeldAtEnd();
       inBT = false;
       if (btStart >= 0 && !btKept) {
         // Later text objects inherit Tc/Tw/Tz/TL/Tf/Tr/Ts, so a setter dropped with this skeleton has to be replayed.
@@ -1035,6 +1284,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         if ((currentFontTag !== btSnap.fontTag || currentFontSize !== btSnap.fontSize) && currentFontTag) {
           out.push(`/${currentFontTag} ${fmt(currentFontSize)} Tf\n`);
         }
+        emittedTl = tl;
         // A bare `BT` push counts 2 entries, so `dropped > 2` means the object held real content.
         // Removing an empty BT/ET pair changes no semantics and must not force a rewrite.
         if (dropped > 2) changed = true;
@@ -1056,6 +1306,11 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
       if (operandBuf.length >= 2) {
         const nameTok = operandBuf[operandBuf.length - 2];
         const sizeTok = operandBuf[operandBuf.length - 1];
+        if (heldDisp && nameTok && nameTok.type === 'name') {
+          const next = fontsByTag.get(nameTok.value);
+          if (!!(next && next.verticalMode) !== heldDisp.vertical) flushHeldDisp();
+        }
+        if (heldDisp && sizeTok && sizeTok.type === 'number' && sizeTok.value === 0) flushHeldDisp();
         if (nameTok && nameTok.type === 'name') currentFontTag = nameTok.value;
         if (sizeTok && sizeTok.type === 'number') currentFontSize = sizeTok.value;
       }
@@ -1073,13 +1328,17 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
       continue;
     }
     if (op === 'Tz') {
-      if (operandBuf.length >= 1 && operandBuf[operandBuf.length - 1].type === 'number') tz = operandBuf[operandBuf.length - 1].value;
+      if (operandBuf.length >= 1 && operandBuf[operandBuf.length - 1].type === 'number') {
+        if (heldDisp && operandBuf[operandBuf.length - 1].value === 0) flushHeldDisp();
+        tz = operandBuf[operandBuf.length - 1].value;
+      }
       emitVerbatim(op);
       continue;
     }
     if (op === 'TL') {
       if (operandBuf.length >= 1 && operandBuf[operandBuf.length - 1].type === 'number') tl = operandBuf[operandBuf.length - 1].value;
       emitVerbatim(op);
+      emittedTl = tl;
       continue;
     }
     if (op === 'Tr') {
@@ -1097,32 +1356,43 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         tm = operandBuf.slice(operandBuf.length - 6).map((t) => t.value);
         tlm = tm.slice();
       }
-      emitVerbatim(op);
+      if (redactActive && inBT) holdPositioning(op, 0, 0);
+      else emitVerbatim(op);
       continue;
     }
     if (op === 'Td') {
+      let tx = 0;
+      let ty = 0;
       if (operandBuf.length >= 2) {
-        const tx = operandBuf[operandBuf.length - 2].value;
-        const ty = operandBuf[operandBuf.length - 1].value;
+        tx = operandBuf[operandBuf.length - 2].value;
+        ty = operandBuf[operandBuf.length - 1].value;
         tlm = [tlm[0], tlm[1], tlm[2], tlm[3],
           tx * tlm[0] + ty * tlm[2] + tlm[4],
           tx * tlm[1] + ty * tlm[3] + tlm[5]];
         tm = tlm.slice();
       }
-      emitVerbatim(op);
+      if (redactActive && inBT) holdPositioning(op, tx, ty);
+      else emitVerbatim(op);
       continue;
     }
     if (op === 'TD') {
+      let tx = 0;
+      let ty = 0;
       if (operandBuf.length >= 2) {
-        const tx = operandBuf[operandBuf.length - 2].value;
-        const ty = operandBuf[operandBuf.length - 1].value;
+        tx = operandBuf[operandBuf.length - 2].value;
+        ty = operandBuf[operandBuf.length - 1].value;
         tl = -ty;
         tlm = [tlm[0], tlm[1], tlm[2], tlm[3],
           tx * tlm[0] + ty * tlm[2] + tlm[4],
           tx * tlm[1] + ty * tlm[3] + tlm[5]];
         tm = tlm.slice();
       }
-      emitVerbatim(op);
+      if (redactActive && inBT) {
+        holdPositioning(op, tx, ty);
+      } else {
+        emitVerbatim(op);
+        emittedTl = tl;
+      }
       continue;
     }
     if (op === 'T*') {
@@ -1132,13 +1402,16 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         tx * tlm[0] + ty * tlm[2] + tlm[4],
         tx * tlm[1] + ty * tlm[3] + tlm[5]];
       tm = tlm.slice();
-      emitVerbatim(op);
+      if (redactActive && inBT) holdPositioning(op, tx, ty);
+      else emitVerbatim(op);
       continue;
     }
 
     if (op === 'Do') {
       // Record the invocation for the orchestrator to recurse into. CTM is captured before any state change.
       // The form's /Resources lookup happens in the orchestrator; we just track (name, current ctm) here.
+      flushHeldMoves();
+      flushHeldDisp();
       flushPendingConverts();
       // Deletion is checked before the redaction alias below, so a draw that is both deleted and redacted is removed outright instead of replaced by a scrubbed copy.
       if (imageDeletes && parentImages && operandBuf.length >= 1) {
@@ -1153,7 +1426,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
             operandBuf.pop();
             imageDeleteDroppedNames.add(nameTok.value);
             imageDeleteDroppedObjNums.add(imgObjNum);
-            skipped.push({ fontObjNum: -1, charCode: -1, reason: 'imagedelete-dropped-image' });
+            skipped.push({ fontNum: -1, charCode: -1, reason: 'imagedelete-dropped-image' });
             changed = true;
             continue;
           }
@@ -1177,7 +1450,11 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
               alias = `ScrRdI${redactFormAliases.size}`;
               redactFormAliases.set(key, alias);
               imageInvocations.push({
-                alias, name: nameTok.value, objNum: /** @type {number} */ (parentImages.get(nameTok.value)), ctm: ctm.slice(),
+                alias,
+                name: nameTok.value,
+                objNum: /** @type {number} */ (parentImages.get(nameTok.value)),
+                ctm: ctm.slice(),
+                rects: redactBboxes.flatMap((b, i) => (ix0 < b[2] && ix1 > b[0] && iy0 < b[3] && iy1 > b[1] ? [i] : [])),
               });
             }
             operandBuf[operandBuf.length - 1] = { type: 'name', value: alias };
@@ -1197,7 +1474,8 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
             // The same form placed at several CTMs may intersect a rect at only one placement, so recursing once per name would bake that placement's rewrite into all of them.
             let alias = null;
             if (textDropActive || imageDeletes || pathDeletes || formPatchActive) {
-              const key = `${nameTok.value}\u0000${ctm.join(' ')}`;
+              // Include `clipBox` because `sh` fills inside the form are kept or dropped based on the enclosing clip.
+              const key = `${nameTok.value}\u0000${ctm.join(' ')}${redactActive && clipBox ? `\u0000${clipBox.join(' ')}` : ''}`;
               alias = redactFormAliases.get(key);
               if (!alias) {
                 alias = `ScrRdF${redactFormAliases.size}`;
@@ -1214,6 +1492,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
               lw,
               dashActive,
               ml,
+              clip: clipBox,
               // Text state inherited by the form's content (section 9.3.1): a form that sets none of its own relies on these.
               // Leading (tl) is the one that bites: content breaking lines with T*/'/" collapses to one baseline without it.
               // Tm/Tlm are excluded (they reset at BT).
@@ -1371,15 +1650,33 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
         }
         if (hitRedact) {
           // No advance can be replayed without widths, but later absolute positioning (Tm/Td/TD/T*) re-anchors, so only same-object relative text drifts.
-          skipped.push({ fontObjNum: -1, charCode: -1, reason: 'redact-dropped-unresolved-font-show' });
+          skipped.push({ fontNum: -1, charCode: -1, reason: 'redact-dropped-unresolved-font-show' });
+          removed.push({
+            kind: 'show',
+            tok: ti,
+            rects: redactBboxes.flatMap((b, i) => (originMat[4] >= b[0] - pad && originMat[4] <= b[2] + pad && originMat[5] >= b[1] - pad && originMat[5] <= b[3] + pad ? [i] : [])),
+          });
           changed = true;
+          if (inBT) {
+            if (op === "'" || op === '"') {
+              settleDispBeforeMove();
+              if (op === '"' && aw !== null && ac !== null) {
+                out.push(`${fmt(aw)} Tw\n`);
+                out.push(`${fmt(ac)} Tc\n`);
+              }
+              foldLineStep();
+            } else {
+              if (heldMoves) heldMoves.dirty = true;
+              if (heldDisp) heldDisp.dirty = true;
+            }
+          }
           operandBuf.length = 0;
           continue;
         }
-        skipped.push({ fontObjNum: -1, charCode: -1, reason: redactActive ? 'redact-unverifiable-font' : 'textedit-unverifiable-font' });
+        skipped.push({ fontNum: -1, charCode: -1, reason: redactActive ? 'redact-unverifiable-font' : 'textedit-unverifiable-font' });
       }
       if (binding && operand && verbatimReason) {
-        skipped.push({ fontObjNum: binding.fontObjNum, charCode: -1, reason: verbatimReason });
+        skipped.push({ fontNum: binding.fontNum, charCode: -1, reason: verbatimReason });
       }
       // Replay the verbatim show's advance onto tm so a later converted run in the same BT lands after the kept text instead of overlapping it.
       if (binding && operand) {
@@ -1392,6 +1689,24 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
       // The kept bytes still render or stay selectable, so the enclosing text object cannot be removed.
       // Tr 3 counts too, since invisible text is the selectable layer over a scanned page.
       if (inBT && operandHasBytes(operand)) btKept = true;
+      if (redactActive && inBT) {
+        if (op === "'" || op === '"') {
+          settleDispBeforeMove();
+          if (heldMoves && heldMoves.dirty) {
+            foldLineStep();
+            flushHeldMoves();
+            writeQuoteShowAsTj(op, aw, ac);
+            continue;
+          }
+        } else if (operandHasBytes(operand)) {
+          flushHeldMoves();
+          flushHeldDisp();
+        } else if ((heldMoves && heldMoves.dirty) || (heldDisp && heldDisp.dirty)) {
+          operandBuf.length = 0;
+          changed = true;
+          continue;
+        }
+      }
       emitVerbatim(op);
       continue;
     }
@@ -1408,6 +1723,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
     /** @type {Array<{kind: 'glyph', code: number, numBytes: number} | {kind: 'spacer', value: number}>} */
     const outputElems = [];
     let anyConvert = false;
+    let anyDropped = false;
     // The 2x2 of trmPrefix * tm is translation-invariant across the run, so the pen width and anisotropy ratio computed on the first resolved glyph hold for every glyph.
     /** @type {number | null} */
     let runStrokeW = null;
@@ -1436,11 +1752,23 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
           : code;
         const advEm = (binding.widths.get(widthSrc) ?? binding.defaultWidth) / 1000;
         // The redaction hit test never consults the resolver, so glyphs in unembedded or broken fonts still drop.
-        const dropHit = redactActive && glyphEmBoxHitsRects(trm, advEm, !!binding.verticalMode, /** @type {Array<[number, number, number, number]>} */ (redactBboxes));
+        const dropHit = redactActive && glyphEmBoxHitsRects(trm, advEm, !!binding.verticalMode, redactBboxes);
         if (dropHit) {
+          removed.push({
+            kind: 'glyph',
+            rects: redactBboxes.flatMap((b, i) => (glyphEmBoxHitsRects(trm, advEm, !!binding.verticalMode, [b]) ? [i] : [])),
+            fontNum: binding.fontNum,
+            charCode: code,
+            x: userX,
+            y: userY,
+            tok: ti,
+            elem: elem.elem,
+            byte: elem.byte,
+          });
           didConvert = true;
           outputElems.push({ kind: 'spacer', value: spacerForGlyphMimic(binding, code, numBytes) });
           anyConvert = true;
+          anyDropped = true;
         }
       }
 
@@ -1453,9 +1781,9 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
           }
         }
       }
-      const fontTargeted = !didConvert && canConvert && targetFontObjNums !== null && targetFontObjNums.has(binding.fontObjNum);
+      const fontTargeted = !didConvert && canConvert && targetFontNums !== null && targetFontNums.has(binding.fontNum);
       if (inBbox || fontTargeted) {
-        const res = resolver({ fontObjNum: binding.fontObjNum, charCode: code });
+        const res = resolver({ fontNum: binding.fontNum, charCode: code });
         if ('error' in res) {
           if (res.error === 'empty-path') {
             // A numeric spacer matching the advance takes the residual whitespace a viewer would otherwise extract from this TJ.
@@ -1463,7 +1791,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
             outputElems.push({ kind: 'spacer', value: spacerForGlyphMimic(binding, code, numBytes) });
             anyConvert = true;
           } else {
-            skipped.push({ fontObjNum: binding.fontObjNum, charCode: code, reason: res.error });
+            skipped.push({ fontNum: binding.fontNum, charCode: code, reason: res.error });
           }
         } else {
           /** @type {number | undefined} */
@@ -1495,7 +1823,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
             }
             if (runStrokeBad !== null) {
               // The glyph falls through to literal text below, which still renders in mode `tr`.
-              skipped.push({ fontObjNum: binding.fontObjNum, charCode: code, reason: runStrokeBad });
+              skipped.push({ fontNum: binding.fontNum, charCode: code, reason: runStrokeBad });
             } else if (runStrokeW !== null) {
               strokeW = runStrokeW;
             }
@@ -1503,7 +1831,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
           if (!strokeMode || strokeW !== undefined) {
             didConvert = true;
             const suffix = strokeMode === 'stroke' ? 's' : (strokeMode === 'fillStroke' ? 'b' : '');
-            const xobjTag = `TGP${binding.fontObjNum}g${res.glyphIndex}${suffix}`;
+            const xobjTag = `TGP${binding.fontNum}g${res.glyphIndex}${suffix}`;
             if (!usedXobj.has(xobjTag)) {
               // Stroke-form BBoxes get a one-em pad per side: the BBox clips form content and the pen extends past the outline.
               // Pad a copy, since res.bbox belongs to the resolver.
@@ -1516,7 +1844,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
                 }
                 : res.bbox;
               usedXobj.set(xobjTag, {
-                fontObjNum: binding.fontObjNum,
+                fontNum: binding.fontNum,
                 glyphIndex: res.glyphIndex,
                 bbox,
                 formMatrix: res.formMatrix,
@@ -1554,18 +1882,73 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
       advanceMatrixForGlyph(tm, binding, code, numBytes);
     }
 
+    const lineStepShow = op === "'" || op === '"';
+    const keptGlyph = outputElems.some((e) => e.kind === 'glyph');
     if (!anyConvert) {
-      if (operandHasBytes(operand)) btKept = true;
+      const hasBytes = operandHasBytes(operand);
+      if (hasBytes) btKept = true;
+      if (redactActive) {
+        if (lineStepShow) {
+          settleDispBeforeMove();
+          if (heldMoves && heldMoves.dirty) {
+            foldLineStep();
+            flushHeldMoves();
+            writeQuoteShowAsTj(op, aw, ac);
+            continue;
+          }
+        } else if (!hasBytes) {
+          if (outputElems.length > 0) {
+            // Hold numbers-only TJ arrays too so a standalone spacer next to a removed run merges into one number.
+            let d = 0;
+            for (const e of outputElems) if (e.kind === 'spacer') d += spacerToDisp(e.value);
+            holdDisplacement(d, false, !!binding.verticalMode, /** @type {Array<PDFToken>} */ (operandBuf.slice()), op);
+            operandBuf.length = 0;
+            continue;
+          }
+          if ((heldMoves && heldMoves.dirty) || (heldDisp && heldDisp.dirty)) {
+            // Drop empty shows inside a removed run so interleaved () Tj ops collapse along with the surrounding moves.
+            operandBuf.length = 0;
+            changed = true;
+            continue;
+          }
+        } else {
+          flushHeldMoves();
+          flushHeldDisp();
+        }
+      }
       emitVerbatim(op);
       continue;
     }
     changed = true;
-    if (outputElems.some((e) => e.kind === 'glyph')) btKept = true;
+    if (keptGlyph) btKept = true;
 
     // Verbatim positioning ops and advance-mimicking spacer TJs have already reproduced the original tm, so the output position equals this show's start.
     // The TJ therefore goes out in place, with no ET/BT bounce and no Tm re-emit.
     // ' and " advance to the next line (and " sets Tw/Tc) as part of the op being replaced, so emit those state effects explicitly.
-    if (op === "'") {
+    // A path-only show with nothing redacted still emits TJ spacers below, so held moves must flush before it.
+    const writesAtPosition = keptGlyph || !anyDropped;
+    if (redactActive) {
+      if (lineStepShow) {
+        settleDispBeforeMove();
+        if (op === '"' && aw !== null && ac !== null) {
+          out.push(`${fmt(aw)} Tw\n`);
+          out.push(`${fmt(ac)} Tc\n`);
+        }
+        if (heldMoves && heldMoves.dirty) {
+          foldLineStep();
+          if (writesAtPosition) flushHeldMoves();
+        } else if (writesAtPosition) {
+          flushHeldMoves();
+          out.push('T*\n');
+        } else {
+          foldLineStep();
+        }
+      } else if (writesAtPosition) {
+        flushHeldMoves();
+      } else if (heldMoves) {
+        heldMoves.dirty = true;
+      }
+    } else if (op === "'") {
       out.push('T*\n');
     } else if (op === '"' && aw !== null && ac !== null) {
       out.push(`${fmt(aw)} Tw\n`);
@@ -1573,25 +1956,44 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
       out.push('T*\n');
     }
 
-    const emitTJ = (elems) => {
-      const parts = [];
-      let hex = '';
-      for (const e of elems) {
-        if (e.kind === 'glyph') {
-          hex += codeToHex(e.code, e.numBytes);
-        } else {
-          if (hex) { parts.push(`<${hex}>`); hex = ''; }
-          parts.push(fmt(e.value));
-        }
+    let elems = outputElems;
+    if (redactActive && (anyDropped || heldDisp)) {
+      let end = outputElems.length;
+      while (end > 0 && outputElems[end - 1].kind === 'spacer') end--;
+      elems = [];
+      if (end > 0 && heldDisp) {
+        const s = dispToSpacer(heldDisp.d);
+        heldDisp = null;
+        if (s !== null) elems.push({ kind: 'spacer', value: s });
       }
-      if (hex) parts.push(`<${hex}>`);
-      if (parts.length > 0) out.push(`[${parts.join(' ')}] TJ\n`);
-    };
+      for (let i = 0; i < end; i++) {
+        const e = outputElems[i];
+        const last = elems[elems.length - 1];
+        if (e.kind === 'spacer' && last && last.kind === 'spacer') last.value += e.value;
+        else elems.push(e.kind === 'spacer' ? { kind: 'spacer', value: e.value } : e);
+      }
+      let tail = 0;
+      for (let i = end; i < outputElems.length; i++) tail += spacerToDisp(/** @type {{kind: 'spacer', value: number}} */ (outputElems[i]).value);
+      if (end < outputElems.length) holdDisplacement(tail, true, !!binding.verticalMode, null, null);
+    }
 
-    emitTJ(outputElems);
+    const parts = [];
+    let hex = '';
+    for (const e of elems) {
+      if (e.kind === 'glyph') {
+        hex += codeToHex(e.code, e.numBytes);
+      } else {
+        if (hex) { parts.push(`<${hex}>`); hex = ''; }
+        parts.push(fmt(e.value));
+      }
+    }
+    if (hex) parts.push(`<${hex}>`);
+    if (parts.length > 0) out.push(`[${parts.join(' ')}] TJ\n`);
     operandBuf.length = 0;
   }
 
+  flushHeldMoves();
+  flushHeldDisp();
   flushPendingConverts();
   flushPathBufVerbatim();
   if (operandBuf.length > 0) {
@@ -1604,6 +2006,7 @@ export function rewritePageContentForRegions(streamText, fontsByTag, bboxes, res
     changed,
     usedXobj,
     skipped,
+    removed,
     formInvocations,
     imageInvocations,
     verbatimImageNames,
@@ -1729,14 +2132,18 @@ export function charCodeToGlyphIndex(fontInfo, charCode, loaded) {
 /**
  * @typedef {object} ConversionState
  * @property {Map<number, ReturnType<typeof loadGlyphsForOutlines>>} fontGlyphsCache
- *   Loaded glyph outlines, keyed by source font objNum.
+ *   Loaded glyph outlines, keyed by font number.
+ * @property {Map<string, number>} inlineFontNums
+ *   The number of each font dictionary written inline in /Resources, keyed by the dictionary's text.
  * @property {Set<number>} inProgress
  *   Form objNums currently on the recursion stack.
  * @property {Map<string, number>} formCloneByKey
  *   Cloned Form XObject dedup, keyed by `${origObjNum}|${contentHash}|${redirectsHash}`.
  *   Lets pages sharing the same form with identical CTM reuse one clone object.
  * @property {Map<string, number>} type3GlyphIndexByKey
- *   Stable ordinal per Type3 (fontObjNum, glyphName), so the existing `TGP{font}g{gid}` Form-XObject dedup keys the same Type3 glyph the same way across pages.
+ *   Stable ordinal per Type3 (fontNum, glyphName), so one Type3 glyph gets the same `TGP{font}g{gid}` outline name on every page.
+ * @property {string[]} redactTraceTexts
+ * @property {Map<string, number>} imageScrubCache
  */
 
 /**
@@ -1746,15 +2153,13 @@ export function charCodeToGlyphIndex(fontInfo, charCode, loaded) {
 export function createConversionState() {
   return {
     fontGlyphsCache: new Map(),
+    inlineFontNums: new Map(),
     inProgress: new Set(),
     formCloneByKey: new Map(),
     type3GlyphIndexByKey: new Map(),
-    // Dict texts the rebuild's reference trace must include for redaction.
-    // The form clones' originals are deliberately untraced, but the clones still reference live fonts and images.
-    /** @type {string[]} */
+    // Dict texts the rebuild's reference walk must include for redaction.
     redactTraceTexts: [],
     // Scrubbed-image copies, keyed by source objNum + the unit-space regions painted.
-    /** @type {Map<string, number>} */
     imageScrubCache: new Map(),
   };
 }
@@ -1786,14 +2191,14 @@ export function createConversionState() {
 /**
  * Build a glyph resolver closure for the conversion state.
  *
- * @param {Map<number, FontInfo>} fontInfoByObjNum - Shared map: fontObjNum -> FontInfo.
+ * @param {Map<number, FontInfo>} fontInfoByNum - Shared map: fontNum -> FontInfo.
  *   Mutated as fonts from forms are encountered.
  * @param {ReturnType<typeof createConversionState>} state
  * @returns {GlyphResolver}
  */
-function buildResolver(fontInfoByObjNum, state) {
-  return ({ fontObjNum, charCode }) => {
-    const fi = fontInfoByObjNum.get(fontObjNum);
+function buildResolver(fontInfoByNum, state) {
+  return ({ fontNum, charCode }) => {
+    const fi = fontInfoByNum.get(fontNum);
     if (!fi) return { error: 'font-not-found' };
 
     if (fi.type3) {
@@ -1822,7 +2227,7 @@ function buildResolver(fontInfoByObjNum, state) {
       if (pm === 'stroke' || pm === 'fillStroke') {
         return { error: `type3-d1-${pm}-colour-mismatch` };
       }
-      const key = `${fontObjNum}|${glyphName}`;
+      const key = `${fontNum}|${glyphName}`;
       let glyphIndex = state.type3GlyphIndexByKey.get(key);
       if (glyphIndex == null) {
         glyphIndex = state.type3GlyphIndexByKey.size;
@@ -1842,8 +2247,8 @@ function buildResolver(fontInfoByObjNum, state) {
     }
 
     let loaded;
-    if (state.fontGlyphsCache.has(fontObjNum)) {
-      loaded = state.fontGlyphsCache.get(fontObjNum);
+    if (state.fontGlyphsCache.has(fontNum)) {
+      loaded = state.fontGlyphsCache.get(fontNum);
     } else {
       let fontFile = null;
       if (fi.type0 && fi.type0.fontFile) fontFile = fi.type0.fontFile;
@@ -1875,7 +2280,7 @@ function buildResolver(fontInfoByObjNum, state) {
           }
         }
       }
-      state.fontGlyphsCache.set(fontObjNum, loaded);
+      state.fontGlyphsCache.set(fontNum, loaded);
     }
     if (!loaded) return { error: 'font-not-embedded-or-unsupported' };
     let glyphIndex;
@@ -1910,7 +2315,7 @@ function buildResolver(fontInfoByObjNum, state) {
     try {
       glyph = loaded.glyphs.get(glyphIndex);
     } catch (e) {
-      return { error: `glyph-load-failed:${String(e?.message || e)}` };
+      return { error: `glyph-load-failed:${e instanceof Error ? e.message : String(e)}` };
     }
     if (!glyph || !glyph.path || !glyph.path.commands) {
       return { error: 'no-path-commands' };
@@ -1939,17 +2344,28 @@ function buildResolver(fontInfoByObjNum, state) {
 }
 
 /**
- * Add a container's fonts (parsed from its /Resources) into the shared fontInfoByObjNum and into a per-container fontsByTag map.
+ * Add a container's fonts (parsed from its /Resources) into the shared fontInfoByNum and into a per-container fontsByTag map.
+ * A font's number is its object number, or a negative number for a dictionary written inline in /Resources.
  *
  * @param {Map<string, any>} pdfFontInfos - Output of parsePageFonts.
  * @param {Map<string, FontBinding>} fontsByTag - Mutated: adds container fonts.
- * @param {Map<number, any>} fontInfoByObjNum - Mutated: adds container fonts.
+ * @param {Map<number, any>} fontInfoByNum - Mutated: adds container fonts.
+ * @param {ConversionState} state - Mutated: assigns negative IDs to new inline fonts.
  */
-function mergeContainerFonts(pdfFontInfos, fontsByTag, fontInfoByObjNum) {
+function mergeContainerFonts(pdfFontInfos, fontsByTag, fontInfoByNum, state) {
   for (const [tag, fi] of pdfFontInfos) {
-    if (typeof fi.fontObjNum !== 'number') continue;
+    let fontNum = fi.fontObjNum;
+    if (typeof fontNum !== 'number') {
+      // Two scopes can give one resource name to different inline fonts, so the dictionary's text identifies the font.
+      fontNum = state.inlineFontNums.get(fi.inlineDictText);
+      if (fontNum === undefined) {
+        // A `skipped` entry carries -1 when it names no font.
+        fontNum = -2 - state.inlineFontNums.size;
+        state.inlineFontNums.set(fi.inlineDictText, fontNum);
+      }
+    }
     fontsByTag.set(tag, {
-      fontObjNum: fi.fontObjNum,
+      fontNum,
       widths: fi.widths,
       defaultWidth: fi.defaultWidth,
       verticalMode: !!fi.verticalMode,
@@ -1958,20 +2374,20 @@ function mergeContainerFonts(pdfFontInfos, fontsByTag, fontInfoByObjNum) {
       isType0: !!fi.isCIDFont || !!fi.type0,
       isType3: !!fi.type3,
     });
-    if (!fontInfoByObjNum.has(fi.fontObjNum)) fontInfoByObjNum.set(fi.fontObjNum, fi);
+    if (!fontInfoByNum.has(fontNum)) fontInfoByNum.set(fontNum, fi);
   }
 }
 
 /**
- * Add to `into` the object numbers of Type3 fonts with broken ToUnicode, whose glyphs are converted to paths so their gibberish PUA text stops being selectable.
+ * Add to `into` the numbers of Type3 fonts with broken ToUnicode, whose glyphs are converted to paths so their gibberish PUA text stops being selectable.
  *
- * @param {Map<number, any>} fontInfoByObjNum
- * @param {Set<number>} into - Mutated: broken-Type3 font object numbers added.
+ * @param {Map<number, any>} fontInfoByNum
+ * @param {Set<number>} into - Mutated: broken-Type3 font numbers added.
  */
-function collectBrokenType3FontObjNums(fontInfoByObjNum, into) {
+function collectBrokenType3FontObjNums(fontInfoByNum, into) {
   const FILLER_MIN = 3;
-  for (const [objNum, fi] of fontInfoByObjNum) {
-    if (into.has(objNum) || !fi || !fi.type3 || !fi.toUnicode) continue;
+  for (const [fontNum, fi] of fontInfoByNum) {
+    if (into.has(fontNum) || !fi || !fi.type3 || !fi.toUnicode) continue;
     const enc = fi.type3.encoding || {};
     const glyphs = fi.type3.glyphs || {};
     /** @param {number} cc */
@@ -1985,11 +2401,11 @@ function collectBrokenType3FontObjNums(fontInfoByObjNum, into) {
     for (const [cc, str] of fi.toUnicode) {
       if (str == null || str === '') continue;
       const cp = str.codePointAt(0);
-      if (cp === 0xFFFD) { into.add(objNum); break; }
+      if (cp === 0xFFFD) { into.add(fontNum); break; }
       if (cp < 0xE000 || cp > 0xF8FF) continue;
       const g = glyphOf(cc);
       const isFiller = g && g.pathHash && (hashCount.get(g.pathHash) || 0) >= FILLER_MIN;
-      if (!isFiller) { into.add(objNum); break; }
+      if (!isFiller) { into.add(fontNum); break; }
     }
   }
 }
@@ -2085,7 +2501,7 @@ function parseMarkedContentProps(resourcesText, objCache) {
       if (ds === -1) continue;
       propText = extractDict(resolved, ds);
     }
-    if (propText && propText.trim().startsWith('<<')) out.set(entry.key, propText.trim());
+    if (propText && propText.trim().startsWith('<<')) out.set(entry.name, propText.trim());
   }
   return out;
 }
@@ -2335,7 +2751,7 @@ async function scrubImageXObject({
  * Shared by the page- and form-level orchestrators.
  *
  * @param {object} params
- * @param {Array<{alias: string, name: string, objNum: number, ctm: number[]}>} params.imageInvocations
+ * @param {Array<ImageInvocation>} params.imageInvocations
  * @param {Set<string>} params.verbatimImageNames
  * @param {ReadonlyArray<ReadonlyArray<number>>} params.redactBboxes
  * @param {ReturnType<typeof createConversionState>} params.state
@@ -2345,21 +2761,27 @@ async function scrubImageXObject({
  * @param {boolean} params.humanReadable
  * @param {Map<string, number>} params.aliasEntries - alias -> objNum entries (rides the formClones channel).
  * @param {Set<string>} params.droppedNames - original names to remove from the /XObject dict.
- * @param {Array<{fontObjNum: number, charCode: number, reason: string}>} params.skipped
+ * @param {Array<{fontNum: number, charCode: number, reason: string}>} params.skipped
+ * @param {Array<RedactRemoval>} params.removed - Receives one entry per image object touched.
+ * @param {string} params.stream - The path of the Form XObject that draws the images, or '' for the page stream.
+ * @param {boolean} params.reportOnly - Lists each image without decoding or replacing it.
  */
 async function applyImageRedactions({
   imageInvocations, verbatimImageNames, redactBboxes, state, objCache, allocObjNum, pushObj, humanReadable,
-  aliasEntries, droppedNames, skipped,
+  aliasEntries, droppedNames, skipped, removed, stream, reportOnly,
 }) {
-  /** @type {Map<number, {unitRects: Array<[number, number, number, number]>, aliases: Set<string>, degenerate: boolean}>} */
+  /** @type {Map<number, {unitRects: Array<[number, number, number, number]>, aliases: Set<string>, degenerate: boolean, rects: Set<number>}>} */
   const perObj = new Map();
   for (const inv of imageInvocations) {
     let rec = perObj.get(inv.objNum);
     if (!rec) {
-      rec = { unitRects: [], aliases: new Set(), degenerate: false };
+      rec = {
+        unitRects: [], aliases: new Set(), degenerate: false, rects: new Set(),
+      };
       perObj.set(inv.objNum, rec);
     }
     rec.aliases.add(inv.alias);
+    for (const i of inv.rects) rec.rects.add(i);
     const [a, b, c, d, e, f] = inv.ctm;
     const det = a * d - b * c;
     if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
@@ -2381,17 +2803,39 @@ async function applyImageRedactions({
     }
   }
   for (const [imgObjNum, rec] of perObj) {
-    const key = `${imgObjNum}|${rec.degenerate ? 'degenerate' : rec.unitRects.map((r) => r.map((v) => v.toFixed(4)).join(',')).sort().join(';')}`;
-    let scrubbed = state.imageScrubCache.get(key);
-    if (scrubbed == null) {
-      const res = await scrubImageXObject({
-        objNum: imgObjNum, unitRects: rec.degenerate ? null : rec.unitRects, objCache, allocObjNum, pushObj, humanReadable,
-      });
-      scrubbed = res.objNum;
-      if (res.fallback) skipped.push({ fontObjNum: -1, charCode: -1, reason: 'redact-image-fallback-black' });
-      state.imageScrubCache.set(key, scrubbed);
+    /** @type {?('mask'|'no-rect'|'degenerate'|'unreadable'|'decode')} */
+    let whole = null;
+    try {
+      const objText = objCache.getObjectText(imgObjNum);
+      const info = objText ? parseImageObject(objText, imgObjNum, objCache) : null;
+      if (!info) whole = 'unreadable';
+      else if (info.imageMask) whole = 'mask';
+      else if (rec.degenerate) whole = 'degenerate';
+      else if (rec.unitRects.length === 0) whole = 'no-rect';
+    } catch {
+      whole = 'unreadable';
     }
-    for (const alias of rec.aliases) aliasEntries.set(alias, scrubbed);
+    if (reportOnly) {
+      if (whole) skipped.push({ fontNum: -1, charCode: -1, reason: 'redact-image-fallback-black' });
+    } else {
+      const key = `${imgObjNum}|${rec.degenerate ? 'degenerate' : rec.unitRects.map((r) => r.map((v) => v.toFixed(4)).join(',')).sort().join(';')}`;
+      let scrubbed = state.imageScrubCache.get(key);
+      if (scrubbed == null) {
+        const res = await scrubImageXObject({
+          objNum: imgObjNum, unitRects: rec.degenerate ? null : rec.unitRects, objCache, allocObjNum, pushObj, humanReadable,
+        });
+        scrubbed = res.objNum;
+        if (res.fallback) {
+          skipped.push({ fontNum: -1, charCode: -1, reason: 'redact-image-fallback-black' });
+          if (!whole) whole = 'decode';
+        }
+        state.imageScrubCache.set(key, scrubbed);
+      }
+      for (const alias of rec.aliases) aliasEntries.set(alias, scrubbed);
+    }
+    removed.push({
+      kind: 'image', rects: [...rec.rects].sort((a, b) => a - b), objNum: imgObjNum, whole, stream,
+    });
   }
   for (const inv of imageInvocations) {
     // Only drop an original name when NO placement kept it: a non-intersecting site still invokes the original by its source name.
@@ -2410,11 +2854,10 @@ async function applyImageRedactions({
  * @param {number} params.formObjNum
  * @param {number[]} params.ctm - CTM at the time of the Do call.
  * @param {Map<string, FontBinding>} params.parentFontsByTag - Caller's font scope.
- * @param {Map<number, any>} params.fontInfoByObjNum - Shared font info map.
+ * @param {Map<number, any>} params.fontInfoByNum - Shared font info map.
  * @param {GlyphResolver} params.resolver
  * @param {ReadonlyArray<ReadonlyArray<number>>} params.bboxes
- * @param {Set<number> | null} [params.targetFontObjNums] - Broken-Type3 font object numbers,
- *   extended with this form's fonts so glyphs drawn inside it convert too.
+ * @param {Set<number> | null} [params.targetFontNums] - Broken-Type3 font numbers, extended with this form's fonts so glyphs drawn inside it convert too.
  * @param {ReturnType<typeof createConversionState>} params.state
  * @param {import('../../pdf/objectCache.js').ObjectCache} params.objCache
  * @param {() => number} params.allocObjNum
@@ -2435,15 +2878,16 @@ async function applyImageRedactions({
  * @param {?Array<TextPatch>} [params.textPatches]
  * @param {string} [params.formPath]
  * @param {?Map<string, number>} [params.editFontRefs]
+ * @param {boolean} [params.reportOnly] - Record `skipped` and `removed` without cloning the form.
  * @returns {Promise<{ changed: boolean, cloneObjNum: number,
- *   skipped: Array<{fontObjNum: number, charCode: number, reason: string}>, deletedImageObjNums?: Set<number> }>}
+ *   skipped: Array<{fontNum: number, charCode: number, reason: string}>, removed: Array<RedactRemoval>, deletedImageObjNums?: Set<number> }>}
  */
 async function rewriteFormContentForRegions({
-  formObjNum, ctm, parentFontsByTag, fontInfoByObjNum, resolver,
-  bboxes, targetFontObjNums = null, state, objCache, allocObjNum, pushObj, humanReadable,
+  formObjNum, ctm, parentFontsByTag, fontInfoByNum, resolver,
+  bboxes, targetFontNums = null, state, objCache, allocObjNum, pushObj, humanReadable,
   parentResourcesText = null, initialLineWidth = null, initialDashActive = false, initialMiterLimit = null,
   initialTextState = null, redactBboxes = null, imageDeletes = null, pathDeletes = null,
-  textPatches = null, formPath = '', editFontRefs = null,
+  textPatches = null, formPath = '', editFontRefs = null, reportOnly = false, clip = null,
 }) {
   const redactActive = !!(redactBboxes && redactBboxes.length > 0);
   /** @type {TextPatchStream} */
@@ -2454,7 +2898,9 @@ async function rewriteFormContentForRegions({
   const imageDeleteActive = !!(imageDeletes && imageDeletes.length > 0);
   const pathDeleteActive = !!(pathDeletes && pathDeletes.length > 0);
   if (state.inProgress.has(formObjNum)) {
-    return { changed: false, cloneObjNum: formObjNum, skipped: [] };
+    return {
+      changed: false, cloneObjNum: formObjNum, skipped: [], removed: [],
+    };
   }
   state.inProgress.add(formObjNum);
   try {
@@ -2463,23 +2909,35 @@ async function rewriteFormContentForRegions({
       if (redactActive && !formObjText) throw new Error('Cannot apply redactions: a Form XObject could not be read.');
       if (editActive && !formObjText) throw new Error('Cannot apply text edits: a Form XObject could not be read.');
       if (pathDeleteActive && !formObjText) throw new Error('Cannot apply path deletions: a Form XObject could not be read.');
-      return { changed: false, cloneObjNum: formObjNum, skipped: [] };
+      return {
+        changed: false, cloneObjNum: formObjNum, skipped: [], removed: [],
+      };
     }
 
     // An OC-hidden form never paints, but its text still extracts, so redaction and text edits must recurse into it anyway.
     const offOCGs = typeof objCache.getOffOCGs === 'function' ? objCache.getOffOCGs() : new Set();
     if (offOCGs.size > 0 && isFormOCHidden(formObjText, offOCGs, objCache) && !redactActive && !editActive) {
-      return { changed: false, cloneObjNum: formObjNum, skipped: [] };
+      return {
+        changed: false, cloneObjNum: formObjNum, skipped: [], removed: [],
+      };
     }
 
     // Resources this form's content can see: its own when present, else what it inherits from the enclosing scope.
     // Nested forms inherit this same effective dict.
     const effectiveResources = resolveResourcesText(formObjText, objCache) || parentResourcesText;
 
-    let formMatrix = [1, 0, 0, 1, 0, 0];
-    const nums = resolveNumArray(formObjText, 'Matrix', objCache);
-    if (nums && nums.length === 6 && nums.every(Number.isFinite)) formMatrix = nums;
-    const effectiveCtm = matMul(formMatrix, ctm);
+    const effectiveCtm = matMul(parseFormMatrix(formObjText, objCache), ctm);
+    let initialClip = clip;
+    const formBBox = redactActive ? parseFormBBox(formObjText, objCache) : null;
+    if (formBBox) {
+      let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+      for (const [x, y] of [[formBBox[0], formBBox[1]], [formBBox[2], formBBox[1]], [formBBox[0], formBBox[3]], [formBBox[2], formBBox[3]]]) {
+        const gx = x * effectiveCtm[0] + y * effectiveCtm[2] + effectiveCtm[4];
+        const gy = x * effectiveCtm[1] + y * effectiveCtm[3] + effectiveCtm[5];
+        x0 = Math.min(x0, gx); y0 = Math.min(y0, gy); x1 = Math.max(x1, gx); y1 = Math.max(y1, gy);
+      }
+      initialClip = initialClip ? [Math.max(initialClip[0], x0), Math.max(initialClip[1], y0), Math.min(initialClip[2], x1), Math.min(initialClip[3], y1)] : [x0, y0, x1, y1];
+    }
 
     let streamBytes;
     try { streamBytes = objCache.getStreamBytes(formObjNum); } catch { streamBytes = null; }
@@ -2487,7 +2945,9 @@ async function rewriteFormContentForRegions({
       if (redactActive) throw new Error('Cannot apply redactions: a Form XObject stream could not be read.');
       if (editActive) throw new Error('Cannot apply text edits: a Form XObject stream could not be read.');
       if (pathDeleteActive) throw new Error('Cannot apply path deletions: a Form XObject stream could not be read.');
-      return { changed: false, cloneObjNum: formObjNum, skipped: [] };
+      return {
+        changed: false, cloneObjNum: formObjNum, skipped: [], removed: [],
+      };
     }
     const streamText = formPatched ? applyTextPatchRecords(bytesToLatin1(streamBytes), textPatches, formStream).text : bytesToLatin1(streamBytes);
 
@@ -2499,11 +2959,11 @@ async function rewriteFormContentForRegions({
       formFontInfos = new Map();
     }
     if (formFontInfos && formFontInfos.size > 0) {
-      mergeContainerFonts(formFontInfos, fontsByTag, fontInfoByObjNum);
+      mergeContainerFonts(formFontInfos, fontsByTag, fontInfoByNum, state);
       // Pick up any broken-Type3 fonts this form introduces (shared set).
-      if (targetFontObjNums) collectBrokenType3FontObjNums(fontInfoByObjNum, targetFontObjNums);
+      if (targetFontNums) collectBrokenType3FontObjNums(fontInfoByNum, targetFontNums);
       // Load built-in symbol faces a form-local Dingbats/Symbol font needs.
-      await preloadSymbolSubstituteFonts(formFontInfos.values());
+      if (!reportOnly) await preloadSymbolSubstituteFonts(formFontInfos.values());
     }
 
     const formXobjectsByName = new Map();
@@ -2524,9 +2984,10 @@ async function rewriteFormContentForRegions({
 
     const smResult = rewritePageContentForRegions(streamText, fontsByTag, bboxes, resolver, {
       initialCtm: effectiveCtm,
+      initialClip,
       parentXobjects: formXobjectsByName,
       parentImages: formImagesByName,
-      targetFontObjNums,
+      targetFontNums,
       redactBboxes,
       imageDeletes,
       pathDeletes,
@@ -2545,12 +3006,16 @@ async function rewriteFormContentForRegions({
       if (editActive) throw new Error(`Cannot apply text edits: Form XObject rewrite failed (${smResult.reason}).`);
       if (imageDeleteActive) throw new Error(`Cannot apply image deletions: Form XObject rewrite failed (${smResult.reason}).`);
       if (pathDeleteActive) throw new Error(`Cannot apply path deletions: Form XObject rewrite failed (${smResult.reason}).`);
-      return { changed: false, cloneObjNum: formObjNum, skipped: [] };
+      return {
+        changed: false, cloneObjNum: formObjNum, skipped: [], removed: [],
+      };
     }
 
     /** @type {Map<string, number>} */
     const nestedFormClones = new Map();
     const skipped = smResult.skipped.slice();
+    const { removed } = smResult;
+    for (const r of removed) r.stream = formPath;
     /** @type {Set<number>} */
     const deletedImageObjNums = new Set();
     /** @type {?Set<string>} */
@@ -2565,17 +3030,19 @@ async function rewriteFormContentForRegions({
         const r = await rewriteFormContentForRegions({
           formObjNum: inv.formObjNum,
           ctm: inv.ctm,
+          clip: inv.clip,
           parentFontsByTag: fontsByTag,
-          fontInfoByObjNum,
+          fontInfoByNum,
           resolver,
           bboxes,
-          targetFontObjNums,
+          targetFontNums,
           redactBboxes,
           imageDeletes,
           pathDeletes,
           textPatches,
           formPath: `${formPath}/${inv.name}`,
           editFontRefs,
+          reportOnly,
           state,
           objCache,
           allocObjNum,
@@ -2588,6 +3055,7 @@ async function rewriteFormContentForRegions({
           initialTextState: inv.textState,
         });
         if (r.skipped && r.skipped.length > 0) skipped.push(...r.skipped);
+        for (const x of r.removed) removed.push(x);
         if (r.deletedImageObjNums) for (const o of r.deletedImageObjNums) deletedImageObjNums.add(o);
         nestedFormClones.set(inv.alias, r.cloneObjNum);
       }
@@ -2608,6 +3076,9 @@ async function rewriteFormContentForRegions({
           aliasEntries: nestedFormClones,
           droppedNames: nestedRedactedNames,
           skipped,
+          removed,
+          stream: formPath,
+          reportOnly,
         });
       }
     } else {
@@ -2630,10 +3101,10 @@ async function rewriteFormContentForRegions({
           formObjNum: inv.formObjNum,
           ctm: inv.ctm,
           parentFontsByTag: fontsByTag,
-          fontInfoByObjNum,
+          fontInfoByNum,
           resolver,
           bboxes,
-          targetFontObjNums,
+          targetFontNums,
           state,
           objCache,
           allocObjNum,
@@ -2652,9 +3123,9 @@ async function rewriteFormContentForRegions({
       }
     }
 
-    if (!smResult.changed && nestedFormClones.size === 0 && !formPatched) {
+    if (reportOnly || (!smResult.changed && nestedFormClones.size === 0 && !formPatched)) {
       return {
-        changed: false, cloneObjNum: formObjNum, skipped, deletedImageObjNums,
+        changed: false, cloneObjNum: formObjNum, skipped, removed, deletedImageObjNums,
       };
     }
 
@@ -2667,7 +3138,7 @@ async function rewriteFormContentForRegions({
     const cached = state.formCloneByKey.get(dedupKey);
     if (cached != null) {
       return {
-        changed: true, cloneObjNum: cached, skipped, deletedImageObjNums,
+        changed: true, cloneObjNum: cached, skipped, removed, deletedImageObjNums,
       };
     }
     const cloneObjNum = allocObjNum();
@@ -2680,7 +3151,7 @@ async function rewriteFormContentForRegions({
     // The clone's own dict text is traced instead: it references the fonts/images/nested clones the content still needs.
     if ((redactActive || editActive || imageDeleteActive || pathDeleteActive) && Array.isArray(state.redactTraceTexts)) state.redactTraceTexts.push(dictExtras);
     return {
-      changed: true, cloneObjNum, skipped, deletedImageObjNums,
+      changed: true, cloneObjNum, skipped, removed, deletedImageObjNums,
     };
   } finally {
     state.inProgress.delete(formObjNum);
@@ -2694,7 +3165,7 @@ async function rewriteFormContentForRegions({
  * @param {object} params
  * @param {string} params.streamText - Merged content stream text for the page.
  * @param {string} params.pageObjText
- * @param {ReadonlyArray<ReadonlyArray<number>>} params.bboxes - Page-relative user-space bboxes.
+ * @param {ReadonlyArray<ReadonlyArray<number>> | null} params.bboxes - Page-relative user-space bboxes.
  * @param {ReturnType<typeof createConversionState>} params.state
  * @param {import('../../pdf/objectCache.js').ObjectCache} params.objCache
  * @param {() => number} params.allocObjNum
@@ -2706,20 +3177,27 @@ async function rewriteFormContentForRegions({
  * @param {?Array<{rect: [number, number, number, number], sites: Array<{rect: [number, number, number, number], paint: string, commands: number}>, tol: number}>} [params.pathDeletes]
  * @param {?Array<TextPatch>} [params.textPatches] - The page's records, whose page-stream edits the caller has already applied to `streamText`.
  * @param {?Map<string, number>} [params.editFontRefs]
+ * @param {boolean} [params.reportOnly] - Return `skipped` and `removed` without decoding images or writing objects.
+ *   Skips outline font loading, so callers must leave `bboxes` empty and `convertBrokenType3ToPaths` false.
  * @returns {Promise<{
- *   changed: boolean,
- *   text?: string,
- *   xobjEntries?: Map<string, number>,
- *   formClones?: Map<string, number>,
- *   skipped?: Array<{fontObjNum: number, charCode: number, reason: string}>,
- *   redactedFormNames?: Set<string> | null,
- *   deletedImageObjNums?: Set<number>,
- *   deletedImageNames?: Set<string>,
+ *   changed: false,
+ *   skipped?: Array<{fontNum: number, charCode: number, reason: string}>,
+ *   removed?: Array<RedactRemoval>,
+ * } | {
+ *   changed: true,
+ *   text: string,
+ *   xobjEntries: Map<string, number>,
+ *   formClones: Map<string, number>,
+ *   skipped: Array<{fontNum: number, charCode: number, reason: string}>,
+ *   removed: Array<RedactRemoval>,
+ *   redactedFormNames: Set<string> | null,
+ *   deletedImageObjNums: Set<number>,
+ *   deletedImageNames: Set<string>,
  * }>}
  */
 export async function convertSinglePageForRegions({
   streamText, pageObjText, bboxes, state, objCache, allocObjNum, pushObj, humanReadable,
-  convertBrokenType3ToPaths = false, redactBboxes = null, imageDeletes = null, pathDeletes = null, textPatches = null, editFontRefs = null,
+  convertBrokenType3ToPaths = false, redactBboxes = null, imageDeletes = null, pathDeletes = null, textPatches = null, editFontRefs = null, reportOnly = false,
 }) {
   const redactActive = !!(redactBboxes && redactBboxes.length > 0);
   const formPatchActive = !!textPatches && textPatches.some((r) => r.stream.kind === 'form');
@@ -2734,7 +3212,7 @@ export async function convertSinglePageForRegions({
   // Unembedded fonts convert via built-in substitute outlines (see the resolver).
   // If the built-ins cannot load (e.g. a bundler stripped the font assets),
   // substitution is silently unavailable and such runs keep the skip-tail behavior instead of failing the whole export.
-  await loadBuiltInFontsRaw().catch(() => {});
+  if (!reportOnly) await loadBuiltInFontsRaw().catch(() => {});
 
   /** @type {Map<string, any>} */
   let pageFontInfos;
@@ -2753,19 +3231,19 @@ export async function convertSinglePageForRegions({
   /** @type {Map<string, FontBinding>} */
   const fontsByTag = new Map();
   /** @type {Map<number, any>} */
-  const fontInfoByObjNum = new Map();
-  mergeContainerFonts(pageFontInfos, fontsByTag, fontInfoByObjNum);
+  const fontInfoByNum = new Map();
+  mergeContainerFonts(pageFontInfos, fontsByTag, fontInfoByNum, state);
   // Bring in the built-in symbol faces (Dingbats/StandardSymbolsPS) this page needs before building the synchronous resolver.
   // Form-introduced symbol fonts are covered by the matching preload in rewriteFormContentForRegions.
-  await preloadSymbolSubstituteFonts(fontInfoByObjNum.values());
+  if (!reportOnly) await preloadSymbolSubstituteFonts(fontInfoByNum.values());
 
   // Broken-Type3 target set is shared (by reference) with the form recursion,
   // so glyphs drawn inside Form XObjects are covered as each form's fonts are merged.
   /** @type {Set<number> | null} */
-  const targetFontObjNums = convertBrokenType3ToPaths ? new Set() : null;
-  if (targetFontObjNums) collectBrokenType3FontObjNums(fontInfoByObjNum, targetFontObjNums);
+  const targetFontNums = convertBrokenType3ToPaths ? new Set() : null;
+  if (targetFontNums) collectBrokenType3FontObjNums(fontInfoByNum, targetFontNums);
 
-  const resolver = buildResolver(fontInfoByObjNum, state);
+  const resolver = buildResolver(fontInfoByNum, state);
 
   /** @type {Map<string, number>} */
   const pageXobjectsByName = new Map();
@@ -2795,7 +3273,7 @@ export async function convertSinglePageForRegions({
   const smResult = rewritePageContentForRegions(streamText, fontsByTag, safeBboxes, resolver, {
     parentXobjects: pageXobjectsByName,
     parentImages: pageImagesByName,
-    targetFontObjNums,
+    targetFontNums,
     redactBboxes,
     imageDeletes,
     pathDeletes,
@@ -2816,6 +3294,8 @@ export async function convertSinglePageForRegions({
   /** @type {Map<string, number>} */
   const formClones = new Map();
   const skipped = smResult.skipped.slice();
+  const { removed } = smResult;
+  for (const r of removed) r.stream = '';
   /** @type {Set<number>} */
   const deletedImageObjNums = new Set();
   /** @type {Set<string>} */
@@ -2833,17 +3313,19 @@ export async function convertSinglePageForRegions({
       const r = await rewriteFormContentForRegions({
         formObjNum: inv.formObjNum,
         ctm: inv.ctm,
+        clip: inv.clip,
         parentFontsByTag: fontsByTag,
-        fontInfoByObjNum,
+        fontInfoByNum,
         resolver,
         bboxes: safeBboxes,
-        targetFontObjNums,
+        targetFontNums,
         redactBboxes,
         imageDeletes,
         pathDeletes,
         textPatches,
         formPath: inv.name,
         editFontRefs,
+        reportOnly,
         state,
         objCache,
         allocObjNum,
@@ -2856,6 +3338,7 @@ export async function convertSinglePageForRegions({
         initialTextState: inv.textState,
       });
       if (r.skipped && r.skipped.length > 0) skipped.push(...r.skipped);
+      for (const x of r.removed) removed.push(x);
       if (r.deletedImageObjNums) for (const o of r.deletedImageObjNums) deletedImageObjNums.add(o);
       formClones.set(inv.alias, r.cloneObjNum);
     }
@@ -2879,6 +3362,9 @@ export async function convertSinglePageForRegions({
         aliasEntries: formClones,
         droppedNames: redactedFormNames,
         skipped,
+        removed,
+        stream: '',
+        reportOnly,
       });
     }
   } else {
@@ -2901,10 +3387,10 @@ export async function convertSinglePageForRegions({
         formObjNum: inv.formObjNum,
         ctm: inv.ctm,
         parentFontsByTag: fontsByTag,
-        fontInfoByObjNum,
+        fontInfoByNum,
         resolver,
         bboxes: safeBboxes,
-        targetFontObjNums,
+        targetFontNums,
         state,
         objCache,
         allocObjNum,
@@ -2926,7 +3412,7 @@ export async function convertSinglePageForRegions({
   const pageText = smResult.changed ? smResult.text : streamText;
 
   if (!smResult.changed && formClones.size === 0) {
-    return { changed: false, skipped };
+    return { changed: false, skipped, removed };
   }
 
   // Glyphs are inlined into the page text, so no per-glyph Form XObjects are emitted.
@@ -2939,6 +3425,7 @@ export async function convertSinglePageForRegions({
     xobjEntries,
     formClones,
     skipped,
+    removed,
     redactedFormNames,
     deletedImageObjNums,
     deletedImageNames,
@@ -2963,7 +3450,7 @@ export async function convertTextRegionsToPaths({
   const state = createConversionState();
   /** @type {Map<number, { newContentObjNum: number, xobjEntries: Map<string, number>, formClones: Map<string, number> }>} */
   const pageRewrites = new Map();
-  /** @type {Array<{pageIndex: number, items: Array<{fontObjNum: number, charCode: number, reason: string}>}>} */
+  /** @type {Array<{pageIndex: number, items: Array<{fontNum: number, charCode: number, reason: string}>}>} */
   const skippedReports = [];
 
   for (const i of pageIndices) {

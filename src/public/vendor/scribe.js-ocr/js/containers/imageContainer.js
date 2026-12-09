@@ -15,6 +15,7 @@ import {
 import { scribeDocDefaults } from './scribeDocDefaults.js';
 import { SKIPPED, laneOf, LANE_RANK } from '../../tess/TessScheduler.js';
 import { ca } from '../canvasAdapter.js';
+import { TEXT_MARKUP_ANNOT_TYPES, unchangedMarkupSources, upgradeTextMarkupRows } from '../addHighlights.js';
 
 /** @typedef {import('./scribeDoc.js').ScribeDoc} ScribeDoc */
 
@@ -256,11 +257,11 @@ export class RenderSource {
   terminate = async () => {
     if (!this.scheduler && this.#schedulerReady) await this.#schedulerReady.catch(() => {});
     liveSources.delete(this);
-    if (this.scheduler) {
-      await this.scheduler.terminate();
-      this.scheduler = null;
-      this.#schedulerReady = null;
-    }
+    const s = this.scheduler;
+    if (!s) return;
+    this.scheduler = null;
+    this.#schedulerReady = null;
+    await s.terminate();
   };
 
   /**
@@ -436,6 +437,24 @@ export class ImageStore {
   #ephemeralRecords = new Map();
 
   /**
+   * The stamp annotations the viewer's renders of a display slot leave out, by source object number, while the viewer drags one itself.
+   * Renders for OCR and export draw every stamp annotation at its row's box.
+   * @type {Map<number, number[]>}
+   */
+  #hiddenStamps = new Map();
+
+  /**
+   * Leave the given stamp annotations out of display slot `n`'s viewer renders, or null to draw them all again.
+   * The change applies from the page raster's next render.
+   * @param {number} n - Page number
+   * @param {?number[]} srcRefs - Source object numbers of the annotations (`AnnotationStamp.srcRef`).
+   */
+  setHiddenStamps = (n, srcRefs) => {
+    if (srcRefs && srcRefs.length) this.#hiddenStamps.set(n, srcRefs);
+    else this.#hiddenStamps.delete(n);
+  };
+
+  /**
    * Set the records the viewer's renders of display slot `n` apply while a line is open, or clear them with null.
    * The records apply from the page raster's next render.
    * @param {number} n - Page number
@@ -447,17 +466,57 @@ export class ImageStore {
   };
 
   /**
-   * Content-edit payload for display slot `n`'s render jobs.
+   * The payload for display slot `n`'s render jobs.
    * @param {number} n - Page number
    * @param {boolean} forViewer - Whether the render serves the on-screen viewer, which shows the open line's ephemeral records.
+   * @param {boolean} [paintMarkup=false] - Include the page's text-markup annotations.
    * @returns {?RenderEdits}
    */
-  #editsForPage = (n, forViewer) => {
+  #editsForPage = (n, forViewer, paintMarkup = false) => {
     const records = (forViewer && this.#ephemeralRecords.get(n)) || this.#doc.contentEdits?.pages?.[n] || [];
     const dims = this.#pageMetrics[n]?.dims;
-    if (records.length === 0 || !dims) return null;
-    return { records, dims: { width: dims.width, height: dims.height } };
+    if (!dims) return null;
+    // When stampSources is absent (such as after a sessionless .scribe restore), pass every row's current box; an untouched row still holds its original box.
+    /** @type {?Array<{srcRef: number, bbox: ?bbox}>} */
+    let stamps = null;
+    const stampRows = (this.#doc.annotations?.pages?.[n] || []).filter((a) => a.type === 'stamp');
+    const sources = this.#doc.stampSources?.pages?.[n] || null;
+    const hidden = forViewer ? this.#hiddenStamps.get(n) : undefined;
+    for (const row of stampRows) {
+      if (hidden && hidden.includes(row.srcRef)) {
+        (stamps ||= []).push({ srcRef: row.srcRef, bbox: null });
+        continue;
+      }
+      const src = sources ? sources.find((s) => s.srcRef === row.srcRef) : undefined;
+      const b = row.bbox;
+      if (src && Math.abs(src.bbox.left - b.left) < 1e-3 && Math.abs(src.bbox.top - b.top) < 1e-3
+        && Math.abs(src.bbox.right - b.right) < 1e-3 && Math.abs(src.bbox.bottom - b.bottom) < 1e-3) continue;
+      (stamps ||= []).push({ srcRef: row.srcRef, bbox: { ...b } });
+    }
+    for (const src of sources || []) {
+      if (!stampRows.some((r) => r.srcRef === src.srcRef)) (stamps ||= []).push({ srcRef: src.srcRef, bbox: null });
+    }
+    /** @type {RenderEdits} */
+    const edits = { records, dims: { width: dims.width, height: dims.height }, textMarkup: [] };
+    if (stamps) edits.stamps = stamps;
+    if (paintMarkup) {
+      const held = /** @type {Array<AnnotationHighlight>} */ ((this.#doc.annotations?.pages?.[n] || [])
+        .filter((a) => (a.type == null || TEXT_MARKUP_ANNOT_TYPES.has(a.type)) && 'color' in a && a.color));
+      const rows = /** @type {Array<AnnotationHighlight>} */ (upgradeTextMarkupRows(
+        held, held.some((a) => !a.quadCorners) ? this.#doc.pageStore?.readOnlyPage(n) ?? null : null, this.#doc.fonts,
+      ));
+      const unchanged = unchangedMarkupSources(rows, this.#doc.markupSources?.pages?.[n]);
+      edits.textMarkup = rows.map((row) => (unchanged.has(row) ? { row, srcRef: unchanged.get(row) } : { row }));
+    }
+    return edits;
   };
+
+  /**
+   * The payload a render of display slot `n` for OCR, export or a thumbnail applies, or null for a page without dimensions.
+   * @param {number} n - Page number
+   * @returns {?RenderEdits}
+   */
+  renderEdits = (n) => this.#editsForPage(n, false);
 
   /**
    * The raster on its way to a viewer for each display slot.
@@ -508,7 +567,9 @@ export class ImageStore {
     const pm = this.#pageMetrics[n];
     const sourcePageN = pm?.sourcePageN ?? n;
     const ownPage = (pm?.sourceId ?? this.primarySourceId) === this.primarySourceId && sourcePageN >= 0;
-    const kept = this.#thumbCache && this.inputModes.pdf && this.pdfDims300[n] && ownPage && edits === null && !this.#ephemeralRecords.has(n);
+    // `edits.textMarkup` is `[]` on every non-image render because the rail overlays highlights in DOM, so only content edits or stamp annotation overrides disqualify caching.
+    const asSource = !edits || (edits.records.length === 0 && !edits.stamps);
+    const kept = this.#thumbCache && this.inputModes.pdf && this.pdfDims300[n] && ownPage && asSource && !this.#ephemeralRecords.has(n);
     return kept ? sourcePageN : -1;
   };
 
@@ -680,6 +741,35 @@ export class ImageStore {
     });
   };
 
+  /** @type {Map<number, { key: string, report: Promise<?import('../pdf/pdfCore.js').PageRedactionWalk> }>} */
+  #redactionReports = new Map();
+
+  /**
+   * What a PDF export removes from display slot `n` for the page's redaction marks.
+   * Mark indices in the report index into the page's `redact` annotations in order.
+   * @param {number} n - Page number
+   * @returns {Promise<?import('../pdf/pdfCore.js').PageRedactionWalk>} Null when the page has no marks or is not from a PDF.
+   */
+  getRedactionReport = (n) => {
+    const marks = (this.#doc.annotations?.pages?.[n] || []).filter((a) => a.type === 'redact').map((a) => a.bbox);
+    const dpi = this.#parseDpi(n);
+    const pm = this.#pageMetrics[n];
+    const records = this.#doc.contentEdits?.pages?.[n] || [];
+    // Keep synchronous so cache hits return the exact Promise instance that callers key WeakMaps on.
+    const key = marks.length === 0 || !dpi ? '' : JSON.stringify([pm.sourceId ?? null, pm.sourcePageN ?? n, marks, records]);
+    const held = this.#redactionReports.get(n);
+    if (held && held.key === key) return held.report;
+    const report = !key ? Promise.resolve(null) : (async () => {
+      const scheduler = await this.resolveSource(pm).getScheduler();
+      return scheduler.getPdfRedactionReport({
+        pageIndex: pm.sourcePageN ?? n, dpi, records, marks, dims: pm.dims,
+      });
+    })();
+    this.#redactionReports.set(n, { key, report });
+    report.catch(() => { if (this.#redactionReports.get(n)?.report === report) this.#redactionReports.delete(n); });
+    return report;
+  };
+
   /**
    * The glyphs of a line of display slot `n` as a replacement would draw them, for the editor's preview.
    * @param {number} n - Page number
@@ -823,7 +913,7 @@ export class ImageStore {
     if (!src) {
       src = new RenderSource(++renderSourceIdCounter);
       src.refCount = 1;
-      src.isExtracting = () => this.#doc._extracting;
+      src.isExtracting = () => !!this.#doc._textReadySettle;
       this.sources.set(src.id, src);
       this.primarySourceId = src.id;
     }
@@ -891,17 +981,19 @@ export class ImageStore {
   };
 
   /**
-   * Grow or shrink this document's own lease to `n` workers in place.
+   * Grow or shrink this document's primary PDF worker pool to `n` workers in place.
    * @param {number} n
    */
-  setWorkerTarget = (n) => this.#ensurePrimarySource().setWorkerTarget(n);
+  setWorkerTarget = (n) => this.#primarySource?.setWorkerTarget(n);
 
   /**
-   * Mark this document's own source as the one on screen, which the pool's room-making leaves alone.
+   * Pin or unpin this document's primary PDF source.
+   * Pinned sources are not shrunk or suspended when the PDF worker pool reclaims idle workers.
    * @param {boolean} pinned
    */
   setPinned = (pinned) => {
-    this.#ensurePrimarySource().pinned = pinned;
+    const src = this.#primarySource;
+    if (src) src.pinned = pinned;
   };
 
   loadCount = 0;
@@ -1312,6 +1404,7 @@ export class ImageStore {
 
   /**
    * Render a PDF-backed page to a standalone image at a chosen resolution and encoding.
+   * Includes the document's highlight, underline, and strikeout annotations.
    *
    * The render does not populate the full-resolution `native[]` cache.
    * It runs on the background lane, so it never delays an on-screen viewer render.
@@ -1339,11 +1432,28 @@ export class ImageStore {
       dpi: options.dpi ?? 300,
       outputFormat: options.format ?? 'png',
       quality: options.quality ?? 0.6,
-      edits: this.#editsForPage(n, false),
+      edits: this.#editsForPage(n, false, true),
     }, false);
     // Background-lane renders are never superseded, so a drop here means the scheduler is misbehaving.
     if (!result || result === SKIPPED) throw new Error(`renderPageImage: render for page ${n} was dropped.`);
     return result;
+  };
+
+  /**
+   * Render one of page `n`'s source annotations alone, on a transparent background, as a PNG the size of its rect.
+   * @param {number} n - Page number
+   * @param {number} srcRef - The annotation's object number in the page's source PDF (`AnnotationStamp.srcRef`).
+   * @param {number} [dpi=300]
+   * @returns {Promise<Blob>}
+   */
+  renderAnnotationImage = async (n, srcRef, dpi = 300) => {
+    if (!this.pdfDims300[n]) throw new Error(`renderAnnotationImage requires a PDF-backed page; page ${n} is not backed by a PDF.`);
+    const pm = this.#pageMetrics[n];
+    // Display slot `n` may hold a page copied from another document, so render it from its own source, not this doc's.
+    const pdfScheduler = await this.resolveSource(pm).getScheduler();
+    const result = await pdfScheduler.renderPdfAnnotation({ pageIndex: pm?.sourcePageN ?? n, annotRef: srcRef, dpi });
+    if (!result.ok || !result.blob) throw new Error(`renderAnnotationImage: annotation ${srcRef} of page ${n} did not render${result.failReason ? ` (${result.failReason})` : ''}.`);
+    return result.blob;
   };
 
   /**
@@ -1408,6 +1518,7 @@ export class ImageStore {
     this.#editFontResolved.clear();
     this.#type3HashCache.clear();
     this.#type3HashResolved.clear();
+    this.#redactionReports.clear();
     this.#keepByViewer.clear();
     this.#viewerRasters.clear();
     this.#thumbCache = null;

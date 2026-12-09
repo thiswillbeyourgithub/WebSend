@@ -24,6 +24,20 @@ export class PdfScheduler {
   parsePdfPage = (args) => this.scheduler.addJob('parsePdfPage', args);
 
   /**
+   * Extract text on a worker and return the page's deflated records and per-page metadata.
+   * @param {{ pageIndex: number, dpi: number }} args
+   * @returns {Promise<import('./worker/pdfWorker.js').ParsedPageRecords>}
+   */
+  parsePdfPageRecords = (args) => this.scheduler.addJob('parsePdfPageRecords', args);
+
+  /**
+   * Lay out a consecutive run of pages on a worker from their deflated page records and return updated records.
+   * @param {Parameters<typeof import('./worker/pdfWorker.js').layoutPdfChunkRecords>[0]} args
+   * @returns {ReturnType<typeof import('./worker/pdfWorker.js').layoutPdfChunkRecords>}
+   */
+  layoutPdfChunkRecords = (args) => this.scheduler.addJob('layoutPdfChunkRecords', args);
+
+  /**
    * Dispatch a single page for its own annotations, lifted without a text parse.
    * @param {{ pageIndex: number, dpi: number }} args
    */
@@ -37,6 +51,12 @@ export class PdfScheduler {
    *   A display or preview render the viewer no longer wants may be dropped, resolving to SKIPPED.
    */
   renderPdfPage = (args, lane = 'background') => this.scheduler.addJob('renderPdfPage', args, lane);
+
+  /**
+   * Render one of a page's annotations alone, on a transparent background, as a PNG blob.
+   * @param {{ pageIndex: number, annotRef: number, dpi?: number }} args
+   */
+  renderPdfAnnotation = (args) => this.scheduler.addJob('renderPdfAnnotation', args);
 
   /**
    * The font program the renderer draws a given embedded font with.
@@ -56,6 +76,13 @@ export class PdfScheduler {
    * @param {{ pageIndex: number, dpi: number, records: ?Array<ContentEdit>, words: Array<TextEditWordSpec> }} args
    */
   getPdfLineState = (args) => this.scheduler.addJob('getPdfLineState', args);
+
+  /**
+   * What a PDF export removes from a page for its redaction marks.
+   * @param {Parameters<PdfCore['redactionReport']>[0]} args
+   * @returns {ReturnType<PdfCore['redactionReport']>}
+   */
+  getPdfRedactionReport = (args) => this.scheduler.addJob('getPdfRedactionReport', args);
 
   /**
    * The glyphs of a line as a replacement would draw them, for the editor's preview.
@@ -180,6 +207,12 @@ export class PdfSchedulerInProcess {
   parsePdfPageAnnotations = (args) => this.#core.parsePageAnnotations(args);
 
   /**
+   * Lay out a consecutive run of parsed pages in place, given the carry from the preceding run.
+   * @param {Parameters<PdfCore['layoutChunk']>[0]} args
+   */
+  layoutPdfChunk = (args) => this.#core.layoutChunk(args);
+
+  /**
    * Render a single page to image data URL.
    * The lane only exists to order and bound a worker queue.
    * In-process renders always run, so it is accepted and ignored.
@@ -188,6 +221,12 @@ export class PdfSchedulerInProcess {
    */
   // eslint-disable-next-line no-unused-vars
   renderPdfPage = (args, lane = 'background') => this.#core.renderPage(args);
+
+  /**
+   * Render one of a page's annotations alone, on a transparent background, as a PNG blob.
+   * @param {{ pageIndex: number, annotRef: number, dpi?: number }} args
+   */
+  renderPdfAnnotation = (args) => this.#core.renderAnnotation(args);
 
   /**
    * The font program the renderer draws a given embedded font with, for native-text editing.
@@ -207,6 +246,12 @@ export class PdfSchedulerInProcess {
    * @param {{ pageIndex: number, dpi: number, records: ?Array<ContentEdit>, words: Array<TextEditWordSpec> }} args
    */
   getPdfLineState = (args) => this.#core.getLineState(args);
+
+  /**
+   * What a PDF export removes from a page for its redaction marks.
+   * @param {Parameters<PdfCore['redactionReport']>[0]} args
+   */
+  getPdfRedactionReport = (args) => this.#core.redactionReport(args);
 
   /**
    * The glyphs of a line as a replacement would draw them, for the editor's preview.

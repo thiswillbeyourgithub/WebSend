@@ -1,5 +1,5 @@
 {
-  "/js/bg-ocr.js": "sha384-0f8KDlMHCdqBahMxQUmSEwpgz+vE497HBzj6WA/ftYYmB2bYMlxgZjZx4y/hhB04",
+  "/js/bg-ocr.js": "sha384-nl9kEorbRTy8HzhQZ8Sxz66x6xn/EmfIwtL5sahKedYg3B1S8PwxAYHuXjlTW3Ic",
   "/js/collections.js": "sha384-jT/qyuV/2VKA8C4pGdZHuAiH/p2L34W3/nONAQfo0nJneTmi9ePGrU076mzSL1sm",
   "/js/crop-modal.js": "sha384-y1MKLIIjfJYVE55Bz7HRv/AnOVpiNy8pMIJ4XjZkt9s4A6CK1Py6WqK8RNimoZ9g",
   "/js/crypto.js": "sha384-ZIgytDUEaRxkRlT/vX/3UUGdNeJRPAKUb/Aci22Tga5FvczryMAiXPpacBmEbBeP",
@@ -19,9 +19,9 @@
   "/js/qr-parse.js": "sha384-cY4SfyiNgOoSNp8QqN3UR67ht0XPufW4tGnmNpmPww4vzInzlgsiIOjX5aYOVQJI",
   "/js/qrcode.min.js": "sha384-Pn4WGPRlfGBG35GuO+TYy1tN3eSEkvKVftH5UIkP3YyEgd5aA8fpE3V2nhNKVEs3",
   "/js/receive-card.js": "sha384-x8vMzZZDAgweK87uBvoorsKvW1eMvmTVkFvr3HY7GtE2q3/0nRIdmOhxkAhfa92X",
-  "/js/receive-export.js": "sha384-8YCr1W3IXAMp1Cl5dDmGOXN9WzAzal4pW7wTDk1hGRvLcY1iKAn3WwEMpg0pAKYV",
+  "/js/receive-export.js": "sha384-8u2hecjAh9ClesXttv/M26ei5uCpFfuSWtTPxOI/dfG6uWwB6t5uP8wmBCP3NgSy",
   "/js/receive-flow.js": "sha384-XqLlXVhq8j3AkhaaBoaQ+ehyxR5La/NWkQZG+31wAE/ND+h0x/97unk91t/wbHoC",
-  "/js/scribe-handle.js": "sha384-J7SUf5C4ynKoxfIzZ47eUAFCxm3iZAmQh8fL1O/UnPni5RIwyOPBj13t5lgte+8+",
+  "/js/scribe-handle.js": "sha384-sT/oBnggwRuWbkkBuW2DhJByI2ut+8Z1Z1NsZMYLTOmfurrtLPPyFPuTXD1dCXjr",
   "/js/segment-stream.js": "sha384-vYPirWIlAZuqrya8JHRylowxpn1RbvWAk0pe/MYpISoweEkzL21qRY+VXO29UVMk",
   "/js/sender-camera.js": "sha384-oNJ9NYzzBe1fjLdZ86HgaJlFl/dh/2c7Px4zR8tIRivB5wwO1g1BPGwuER0Kpzbg",
   "/js/sender-connect.js": "sha384-u8x721N42pc9IFWWll2+do3IullHndjjp5QlMZMWXI/yden4IdkFIKJpv/PziURB",

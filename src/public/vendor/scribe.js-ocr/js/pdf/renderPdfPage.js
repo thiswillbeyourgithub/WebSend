@@ -14,7 +14,7 @@ import {
 import { parseDrawOps } from './parseDrawOps.js';
 import { applyTextPatchRecords, patchPageContents, textPatchesTarget } from './textPatch.js';
 import {
-  mapImageDelete, imageDrawMatchesDelete, mapPathDelete, pathDrawMatchesDelete,
+  mapImageDelete, imageDrawMatchesDelete, mapPathDelete, pathDrawMatchesDelete, pageRectToContentRect, pagePointToContentPoint, exactPageDims,
 } from './pageGeometry.js';
 
 /** @typedef {import('./objectCache.js').ObjectCache} ObjectCache */
@@ -39,6 +39,7 @@ import {
   rebuildFontFromGlyphs, buildFontFromCFF, convertType1ToOTFNew,
 } from './fonts/convertFontToOTF.js';
 import { ca } from '../canvasAdapter.js';
+import { crc32 } from '../utils/byteStream.js';
 import { ensureSubstituteFacesForRecords, substituteFaceResourceEntries } from './substituteFaces.js';
 
 // Helvetica AFM advances (1000-em units) for centering synthesized comb-field characters in their cells, matching the exported appearance and the viewer cover.
@@ -106,11 +107,11 @@ function cmykPaletteToRgb(palette) {
 }
 
 /**
- * Stable family-name alias for an embedded PDF font, keyed on
- * `(docId, fontObjNum)`. Reused across every page of the document so
- * `GlobalFonts.register` dedups to one registration per typeface.
+ * Stable family-name alias for an embedded PDF font, keyed on `(docId, fontObjNum)`.
+ * Reused across every page of the document so a thread registers each typeface once.
+ * Unique across a Node process, since every thread there shares one font registry and a name registered twice draws with the font registered first.
  *
- * @param {{ docId: number }} objCache
+ * @param {{ docId: string }} objCache
  * @param {number|null|undefined} fontObjNum
  * @param {string} fallbackTag — used when fontObjNum is missing (inline
  *   Type 3 / fonts declared in the Resources dict).
@@ -319,7 +320,6 @@ async function convertAndRegisterFont(
   // Raw CFF
   if (!registered && isCFF) {
     const result = buildFontFromCFF(fontBytes, fontObj, fontObj.differences);
-    if (!result) console.warn(`[renderPdfPage] buildFontFromCFF returned null for "${fontObj.baseName}"`);
     if (result) {
       try {
         const face = loadFontFace(familyName, 'normal', 'normal', result.otfData);
@@ -419,14 +419,45 @@ async function convertAndRegisterFont(
  * Convert and register one font outside a page render.
  * Fills `objCache.fontBytesCache` with the bytes the raster draws with.
  * Serves native-text editing when it needs a font's program before any page using the font has rendered.
- * @param {Object} fontObj - Parsed fontInfo from `objCache.fontCache`.
+ * @param {import('./parsePdfDoc.js').PageFont} fontObj - Parsed fontInfo from `objCache.fontCache`.
  * @param {ObjectCache} objCache
+ * @returns {Promise<?(code: number, nBytes: number) => ?string>} The text the raster draws for one character code of the font, which is null for a code it draws nothing for.
+ *   Null when the raster draws the font from no embedded program.
  */
 export async function registerFontForEditing(fontObj, objCache) {
   const familyName = pdfFontFamilyName(objCache, fontObj.fontObjNum, 'edit');
+  const tag = 'editProbe';
+  /** @type {Map<string, string>} */
+  const registeredFontNames = new Map();
+  /** @type {Set<string>} */
+  const symbolFontTags = new Set();
+  /** @type {Set<string>} */
+  const cidPUATags = new Set();
+  /** @type {Set<string>} */
+  const rawCharCodeTags = new Set();
+  /** @type {Map<string, Set<number>>} */
+  const cidCollisionMap = new Map();
   await convertAndRegisterFont(
-    'editProbe', fontObj, new Map(), new Set(), new Set(), new Set(), new Map(), objCache, familyName,
+    tag, fontObj, registeredFontNames, symbolFontTags, cidPUATags, rawCharCodeTags, cidCollisionMap, objCache, familyName,
   );
+  if (fontObj.fontObjNum == null || !objCache.fontBytesCache.has(fontObj.fontObjNum)) return null;
+  const fonts = new Map([[tag, fontObj]]);
+  /** @type {Map<number, ?string>} */
+  const answers = new Map();
+  return (code, nBytes) => {
+    let text = answers.get(code);
+    if (text === undefined) {
+      // The raster's own op generator answers from a one-glyph stream, so the answer is what a page render draws for the code.
+      const ops = parseDrawOps(
+        `BT /${tag} 1 Tf <${code.toString(16).padStart(nBytes * 2, '0')}> Tj ET`, fonts, undefined, registeredFontNames, undefined,
+        symbolFontTags, cidPUATags, rawCharCodeTags, undefined, undefined, cidCollisionMap,
+      );
+      const op = ops.find((o) => o.type === 'type0text');
+      text = op ? /** @type {import('./parseDrawOps.js').Type0TextOp} */ (op).text : null;
+      answers.set(code, text);
+    }
+    return text;
+  };
 }
 
 /** @type {Record<string, GlobalCompositeOperation>} */
@@ -4934,6 +4965,62 @@ async function renderSMaskToCanvas(smaskInfo, objCache, canvasWidth, canvasHeigh
 }
 
 /**
+ * Draw operations for a highlight, underline or strikeout painted from its quads.
+ * @param {'Highlight'|'Underline'|'StrikeOut'} subtype
+ * @param {string} color - CSS color.
+ * @param {number} opacity
+ * @param {Array<number[]>} quads - Eight numbers each in content user space: the text's upper left, upper right, lower left and lower right.
+ */
+function textMarkupDrawOps(subtype, color, opacity, quads) {
+  const pathOp = {
+    type: 'path',
+    ctm: [1, 0, 0, 1, 0, 0],
+    evenOdd: false,
+    fillColor: color,
+    lineCap: 0,
+    lineJoin: 0,
+    miterLimit: 10,
+    dashArray: [],
+    dashPhase: 0,
+  };
+  if (subtype === 'Underline' || subtype === 'StrikeOut') {
+    // A stroke uses Normal blend, because Multiply would vanish it over dark glyphs.
+    const t = subtype === 'StrikeOut' ? 0.5 : 0;
+    return quads.map((q) => ({
+      ...pathOp,
+      commands: [
+        { type: 'M', x: q[4] + (q[0] - q[4]) * t, y: q[5] + (q[1] - q[5]) * t },
+        { type: 'L', x: q[6] + (q[2] - q[6]) * t, y: q[7] + (q[3] - q[7]) * t },
+      ],
+      fill: false,
+      stroke: true,
+      strokeColor: color,
+      lineWidth: Math.max(Math.hypot(q[0] - q[4], q[1] - q[5]) * 0.07, 0.5),
+      fillAlpha: 0,
+      strokeAlpha: opacity,
+      blendMode: 'Normal',
+    }));
+  }
+  // All the quads fill as one path, so paper under two overlapping quads takes one coat of the color.
+  /** @type {PathCommand[]} */
+  const commands = [];
+  for (const q of quads) {
+    commands.push({ type: 'M', x: q[0], y: q[1] }, { type: 'L', x: q[2], y: q[3] }, { type: 'L', x: q[6], y: q[7] }, { type: 'L', x: q[4], y: q[5] }, { type: 'Z' });
+  }
+  return [{
+    ...pathOp,
+    commands,
+    fill: true,
+    stroke: false,
+    strokeColor: 'rgb(0,0,0)',
+    lineWidth: 0,
+    fillAlpha: opacity,
+    strokeAlpha: 0,
+    blendMode: 'Multiply',
+  }];
+}
+
+/**
  * Render a single PDF page to an image.
  *
  * @param {string} pageObjText - Raw text of the Page object
@@ -4947,15 +5034,18 @@ async function renderSMaskToCanvas(smaskInfo, objCache, canvasWidth, canvasHeigh
  * @param {number} [quality=0.6] - JPEG/WebP quality 0-1. WebP quality 1.0 encodes losslessly in Chromium.
  * @param {?RenderEdits} [edits] - Edit records for this page plus the page dimensions in the records' page-pixel frame.
  *   Glyphs covered by `deleteText` rects are suppressed, matching what the PDF exporter removes.
+ * @param {{ transparent?: boolean }} [options] - `transparent` leaves the page background unpainted and returns a 'png' render as a `blob` that keeps its alpha channel.
  * @returns {Promise<{dataUrl?: string, blob?: Blob, bitmap?: ImageBitmap, colorMode: string, ok: boolean, failReason?: string, failDetail?: string,
  *   perf?: {prepMs: number, drawMs: number, decodeMs: number, flushMs: number}}>}
- *   The rendered image in `dataUrl` ('png'), `blob` ('jpeg'/'webp'), or `bitmap` ('bitmap').
+ *   The rendered image in `dataUrl` ('png'), `blob` ('jpeg'/'webp', or a transparent 'png'), or `bitmap` ('bitmap').
  *   `colorMode` is the mode actually used, which downgrades to 'gray' on a page with no color.
  *   'bitmap' falls back to a PNG `dataUrl` when the canvas is not a real OffscreenCanvas (Node).
  *   On failure `ok` is false and the image is a blank PNG `dataUrl`, whatever `outputFormat` requested.
  *   `drawMs - decodeMs` estimates the recurring cost of re-rendering the page.
  */
-export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, pageIndex, colorMode = 'color', rotate = 0, dpi = 300, outputFormat = 'png', quality = 0.6, edits = null) {
+export async function renderPdfPageAsImage(
+  pageObjText, objCache, mediaBox, pageIndex, colorMode = 'color', rotate = 0, dpi = 300, outputFormat = 'png', quality = 0.6, edits = null, options = {},
+) {
   const tRenderStart = performance.now();
   // decodeMs is a subset of drawMs, not a sibling: it counts only the decodes inside the draw loop that were admitted to the doc-wide image cache.
   const perf = {
@@ -5183,6 +5273,12 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
   }
 
   const annotsParsed = extractPdfAnnotations(objCache, pageObjText);
+  /** @type {?Map<number, ?[number, number, number, number]>} */
+  let stampEdits = null;
+  if (edits && edits.stamps?.length && edits.dims) {
+    stampEdits = new Map();
+    for (const s of edits.stamps) stampEdits.set(s.srcRef, s.bbox ? pageRectToContentRect(s.bbox, edits.dims, mediaBox, rotate) : null);
+  }
   let needAppearances = false;
   {
     const rootObjNum = findRootObjNum(objCache.pdfBytes);
@@ -5193,21 +5289,41 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
   }
   /** @type {Map<number, import('./parsePdfAnnots.js').PdfHighlightRaw>} */
   const highlightByRef = new Map(annotsParsed.highlights.map((h) => [h.objNum, h]));
-  const annotRefsRaw = [
-    ...annotsParsed.highlights.map((h) => h.objNum),
-    ...annotsParsed.passthroughRefs,
-  ];
+  /** @type {Array<number|AnnotationHighlight>} */
+  const markupItems = edits && edits.textMarkup && edits.dims
+    ? edits.textMarkup.map((entry) => (entry.srcRef != null && highlightByRef.has(entry.srcRef) ? entry.srcRef : entry.row))
+    : annotsParsed.highlights.map((h) => h.objNum);
   // Widget annotations paint on top of non-Widget markup annotations.
   const annotIsWidget = (ref) => {
     const t = objCache.getObjectText(ref);
     return t ? /\/Subtype\s*\/Widget\b/.test(scopeDictKeys(t).keyText('Subtype')) : false;
   };
   const annotRefs = [
-    ...annotRefsRaw.filter((r) => !annotIsWidget(r)),
-    ...annotRefsRaw.filter((r) => annotIsWidget(r)),
+    ...markupItems,
+    ...annotsParsed.passthroughRefs.filter((r) => !annotIsWidget(r)),
+    ...annotsParsed.passthroughRefs.filter((r) => annotIsWidget(r)),
   ];
   if (annotRefs.length > 0) {
+    // Rows hold page pixels, which map to content space through the page's unrounded size, as the export maps them.
+    const rowDims = edits && edits.textMarkup && edits.dims ? exactPageDims(edits.dims, mediaBox, rotate) : null;
     for (const annotRef of annotRefs) {
+      if (typeof annotRef !== 'number') {
+        if (!rowDims) continue;
+        const b = annotRef.bbox;
+        const quads = (annotRef.quadCorners || [[b.left, b.top, b.right, b.top, b.left, b.bottom, b.right, b.bottom]]).map((q) => {
+          const mapped = [];
+          for (let k = 0; k < 8; k += 2) mapped.push(...pagePointToContentPoint(q[k], q[k + 1], rowDims, mediaBox, rotate));
+          return mapped;
+        });
+        const rgb = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(annotRef.color || '');
+        drawOps.push(...textMarkupDrawOps(
+          annotRef.type === 'underline' ? 'Underline' : (annotRef.type === 'strikeout' ? 'StrikeOut' : 'Highlight'),
+          rgb ? `rgb(${parseInt(rgb[1], 16)},${parseInt(rgb[2], 16)},${parseInt(rgb[3], 16)})` : 'rgb(255,255,0)',
+          annotRef.opacity ?? 1,
+          quads,
+        ));
+        continue;
+      }
       const annotText = objCache.getObjectText(annotRef);
       if (!annotText) continue;
       const annotKeys = scopeDictKeys(annotText);
@@ -5228,6 +5344,11 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
         }
       }
       if (rect.length < 4 || rect.some(Number.isNaN)) continue;
+      if (stampEdits && stampEdits.has(annotRef)) {
+        const edited = stampEdits.get(annotRef);
+        if (!edited) continue;
+        rect[0] = edited[0]; rect[1] = edited[1]; rect[2] = edited[2]; rect[3] = edited[3];
+      }
       // /Rect corners may be stored in either order, so normalize to lower-left + size.
       const rectX0 = Math.min(rect[0], rect[2]);
       const rectY0 = Math.min(rect[1], rect[3]);
@@ -5243,6 +5364,7 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
       if (flags & 1 || flags & 2 || flags & 32) continue; // Invisible (bit 1), Hidden (bit 2), NoView (bit 6)
 
       let apObjNum = null;
+      let apSynthesized = false;
       let apDictText = annotKeys.keyText('AP');
       const apIndirectMatch = /\/AP\s+(\d+)\s+\d+\s+R/.exec(annotKeys.keyText('AP'));
       if (apIndirectMatch) {
@@ -5376,6 +5498,7 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
             const synthObjNum = 900000000 + annotRef;
             objCache.addSyntheticObject(synthObjNum, synthDict, new TextEncoder().encode(synthStream));
             apObjNum = synthObjNum;
+            apSynthesized = true;
           }
         } else if (resolvedFieldType === 'Btn') {
           // The /MK /CA caption names a ZapfDingbats glyph whose substitute rendering is unreliable, so a circle path draws the dot without a font.
@@ -5399,6 +5522,7 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
             const dotObjNum = 900000000 + annotRef;
             objCache.addSyntheticObject(dotObjNum, dotDict, new TextEncoder().encode(dotStream));
             apObjNum = dotObjNum;
+            apSynthesized = true;
           }
         }
       }
@@ -5442,7 +5566,8 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
           '', pageIndex, symbolFontTags, cidPUATags, extGStates, rawCharCodeTags,
           new Map(), 0, new Set(), cidCollisionMap,
         );
-        const annotCA = resolveNumValue(annotKeys.keyText('CA'), 'CA', objCache, 1);
+        // A file's own appearance stream sets its transparency itself, so /CA applies to an appearance built here alone (ISO 32000-2, Table 166).
+        const annotCA = apSynthesized ? resolveNumValue(annotKeys.keyText('CA'), 'CA', objCache, 1) : 1;
         for (const aOp of annotFlattened) {
           if (annotCA < 1) {
             aOp.fillAlpha = (aOp.fillAlpha ?? 1) * annotCA;
@@ -5451,73 +5576,20 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
           drawOps.push(aOp);
         }
       } else {
-        // Text-markup annotations (Highlight/Underline/StrikeOut) with no /AP get a synthesized appearance from the pre-parsed quad points.
         const highlight = highlightByRef.get(annotRef);
         if (highlight) {
           const coords = highlight.quadPoints;
           if (coords) {
-            const hlColor = highlight.color
-              ? `rgb(${Math.round(highlight.color[0] * 255)},${Math.round(highlight.color[1] * 255)},${Math.round(highlight.color[2] * 255)})`
-              : 'rgb(255,255,0)';
-            for (let qi = 0; qi + 7 < coords.length; qi += 8) {
-              // QuadPoints order: upper-left, upper-right, lower-left, lower-right
-              if (highlight.subtype === 'Underline' || highlight.subtype === 'StrikeOut') {
-                // A stroke on the text (bottom edge, or midline for strikeout) uses Normal blend, because Multiply would vanish the stroke over dark glyphs.
-                const t = highlight.subtype === 'StrikeOut' ? 0.5 : 0;
-                const sx = coords[qi + 4] + (coords[qi] - coords[qi + 4]) * t;
-                const sy = coords[qi + 5] + (coords[qi + 1] - coords[qi + 5]) * t;
-                const ex = coords[qi + 6] + (coords[qi + 2] - coords[qi + 6]) * t;
-                const ey = coords[qi + 7] + (coords[qi + 3] - coords[qi + 7]) * t;
-                const quadHeight = Math.hypot(coords[qi] - coords[qi + 4], coords[qi + 1] - coords[qi + 5]);
-                drawOps.push({
-                  type: 'path',
-                  commands: [{ type: 'M', x: sx, y: sy }, { type: 'L', x: ex, y: ey }],
-                  ctm: [1, 0, 0, 1, 0, 0],
-                  fill: false,
-                  stroke: true,
-                  evenOdd: false,
-                  fillColor: hlColor,
-                  strokeColor: hlColor,
-                  lineWidth: Math.max(quadHeight * 0.07, 0.5),
-                  lineCap: 0,
-                  lineJoin: 0,
-                  miterLimit: 10,
-                  dashArray: [],
-                  dashPhase: 0,
-                  fillAlpha: 0,
-                  strokeAlpha: highlight.opacity,
-                  blendMode: 'Normal',
-                });
-                continue;
-              }
-              /** @type {PathCommand[]} */
-              const commands = [
-                { type: 'M', x: coords[qi], y: coords[qi + 1] },
-                { type: 'L', x: coords[qi + 2], y: coords[qi + 3] },
-                { type: 'L', x: coords[qi + 6], y: coords[qi + 7] },
-                { type: 'L', x: coords[qi + 4], y: coords[qi + 5] },
-                { type: 'Z' },
-              ];
-              drawOps.push({
-                type: 'path',
-                commands,
-                ctm: [1, 0, 0, 1, 0, 0],
-                fill: true,
-                stroke: false,
-                evenOdd: false,
-                fillColor: hlColor,
-                strokeColor: 'rgb(0,0,0)',
-                lineWidth: 0,
-                lineCap: 0,
-                lineJoin: 0,
-                miterLimit: 10,
-                dashArray: [],
-                dashPhase: 0,
-                fillAlpha: 1,
-                strokeAlpha: 0,
-                blendMode: 'Multiply',
-              });
-            }
+            const quads = [];
+            for (let qi = 0; qi + 7 < coords.length; qi += 8) quads.push(coords.slice(qi, qi + 8));
+            drawOps.push(...textMarkupDrawOps(
+              highlight.subtype,
+              highlight.color
+                ? `rgb(${Math.round(highlight.color[0] * 255)},${Math.round(highlight.color[1] * 255)},${Math.round(highlight.color[2] * 255)})`
+                : 'rgb(255,255,0)',
+              highlight.opacity,
+              quads,
+            ));
           }
           continue;
         }
@@ -8568,6 +8640,17 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
     return blankResult;
   }
 
+  // The canvas encoder keeps alpha, where buildPngDataUrl strips it.
+  if (options.transparent) {
+    const tFlushStart = performance.now();
+    const blob = await canvas.convertToBlob({ type: 'image/png', mime: 'image/png' });
+    perf.flushMs = performance.now() - tFlushStart;
+    ca.closeDrawable(canvas);
+    return {
+      blob, colorMode: effectiveColorMode, ok: true, perf,
+    };
+  }
+
   if (drawOps.length > 0) ctx.globalCompositeOperation = 'destination-over';
   ctx.fillStyle = 'white';
   ctx.fillRect(0, 0, canvasWidth, canvasHeight);
@@ -8611,36 +8694,6 @@ export async function renderPdfPageAsImage(pageObjText, objCache, mediaBox, page
   };
   ca.closeDrawable(canvas);
   return result;
-}
-
-/** CRC-32 lookup table for PNG chunk checksums (browser path only). */
-const crcTable = new Uint32Array(256);
-for (let n = 0; n < 256; n++) {
-  let c = n;
-  for (let k = 0; k < 8; k++) {
-    c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-  }
-  crcTable[n] = c;
-}
-
-// Native CRC-32 is what keeps the fast PNG path net-faster than the compressed path, because its IDAT chunk runs to tens of megabytes per page.
-// A top-level `await` here would make every importing module initialize asynchronously.
-// That deadlocks scribe-ui's import cycles and leaves the bundled app silently dead.
-const zlibCrc32 = (typeof process !== 'undefined' && typeof process.versions?.node === 'string')
-  ? process.getBuiltinModule('node:zlib').crc32
-  : null;
-
-/**
- * Compute CRC-32 of a byte array, matching the PNG spec (ISO 3309 / ITU-T V.42).
- * @param {Uint8Array} bytes
- */
-function crc32(bytes) {
-  if (zlibCrc32) return zlibCrc32(bytes);
-  let crc = 0xFFFFFFFF;
-  for (let i = 0; i < bytes.length; i++) {
-    crc = crcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xFFFFFFFF) >>> 0;
 }
 
 /**

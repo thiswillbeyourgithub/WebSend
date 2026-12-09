@@ -12,11 +12,13 @@ import { buildOutlineObjects } from './writeOutline.js';
 import { ocrPageToPDFStream } from './writePdfText.js';
 import { isFillTextRow, isFillTextLine } from '../../fillSign.js';
 import {
-  buildHighlightAnnotObjects, buildFreeTextAnnotObjects, buildShapeAnnotObjects, buildTextAnnotObjects, buildLinkAnnotObjects, consolidateAnnotations,
+  buildHighlightAnnotObjects, buildFreeTextAnnotObjects, buildShapeAnnotObjects, buildTextAnnotObjects, buildLinkAnnotObjects,
 } from './writePdfAnnots.js';
-import { SHAPE_ANNOT_TYPES, TEXT_MARKUP_ANNOT_TYPES } from '../../addHighlights.js';
+import { SHAPE_ANNOT_TYPES, TEXT_MARKUP_ANNOT_TYPES, upgradeTextMarkupRows } from '../../addHighlights.js';
 import { encodeStreamObject } from './writePdfStreams.js';
 import { buildFillItemOps } from './writeFillSignItems.js';
+import { pageStampEdits } from './writePdfStampEdits.js';
+import { pageRectToContentRect, exactPageDims } from '../../pdf/pageGeometry.js';
 import {
   scrubPageDictText, scrubReferencedObject, catalogKeepEntries, defaultScrubOpts,
 } from '../../pdf/metadata/scrubMetadata.js';
@@ -39,10 +41,14 @@ import {
   buildReplacementPageDict,
   composePageRotation,
   overlayAnnotationBbox,
-  annotLinkTargetsDroppedPage, writeInheritedPageAttrs,
+  rowsLeftToSource,
+  annotLinkTargetsDroppedPage, writeInheritedPageAttrs, pageHasSourceAnnotsToDrop,
 } from './pdfPageRewrite.js';
 import { createConversionState } from './convertTextRegionsToPaths.js';
 import { buildNameDests } from '../../pdf/parseOutline.js';
+
+/** Warning emitted when redaction or a text edit drops the PDF structure tree. */
+export const STRUCT_TREE_REMOVED_WARNING = 'Redaction removed the document structure tree (tagged-PDF accessibility data), which can embed page text.';
 
 /** @typedef {import('../../containers/fontContainer.js').DocFonts} DocFonts */
 
@@ -91,7 +97,7 @@ const RESOURCE_KEYS = ['/Font', '/XObject', '/ExtGState'];
  * @param {string} pageObjText
  * @param {ObjectCache} objCache
  */
-function prunePageResources(pageObjText, objCache) {
+export function prunePageResources(pageObjText, objCache) {
   const resourcesDictText = resolvePageResources(pageObjText, objCache);
   if (!resourcesDictText.startsWith('<<') || !resourcesDictText.endsWith('>>')) return resourcesDictText;
 
@@ -219,7 +225,7 @@ function pruneResourcesDict(resourcesDictText, used, objCache, parsed) {
  * @param {string} pageObjText
  * @param {string} newResourcesDictText
  */
-function replacePageResources(pageObjText, newResourcesDictText) {
+export function replacePageResources(pageObjText, newResourcesDictText) {
   const resIdx = pageObjText.indexOf('/Resources');
   if (resIdx < 0) {
     const insertPos = pageObjText.lastIndexOf('>>');
@@ -266,6 +272,8 @@ function replacePageResources(pageObjText, newResourcesDictText) {
  * @param {number} [params.proofOpacity]
  * @param {boolean} [params.humanReadable=false]
  * @param {Array<Array<Annotation>>} [params.annotationsPages=[]]
+ * @param {Array<?Array<{srcRef: number, bbox: bbox}>>} [params.stampSourcesPages=[]] - Per page, the stamp annotations lifted at import with their original boxes, used to detect deletions.
+ * @param {Array<?Array<{srcRef: number, row: AnnotationHighlight}>>} [params.markupSourcesPages=[]] - Per page, the text markup lifted at import with the rows as read.
  * @param {?Array<{ page: number, bbox: [number, number, number, number] }>} [params.convertRegionsToPaths=null]
  * @param {?number[]} [params.convertFullPages=null] - Page indices to flatten (whole-page conversion that also runs without overlay text).
  * @param {boolean} [params.convertBrokenType3ToPaths=false] - Convert glyphs drawn by broken-ToUnicode Type3 fonts to paths on every page.
@@ -295,6 +303,8 @@ export async function rebuildPdfSubset({
   confThreshHigh, confThreshMed, proofOpacity,
   humanReadable = false,
   annotationsPages = [],
+  stampSourcesPages = [],
+  markupSourcesPages = [],
   convertRegionsToPaths = null,
   convertFullPages = null,
   convertBrokenType3ToPaths = false,
@@ -376,7 +386,7 @@ export async function rebuildPdfSubset({
     && catalogKeep.some((k) => k.name === 'StructTreeRoot' || k.name === 'MarkInfo')) {
     catalogKeep = catalogKeep.filter((k) => k.name !== 'StructTreeRoot' && k.name !== 'MarkInfo');
     if (typeof warningHandler === 'function') {
-      warningHandler('Redaction removed the document structure tree (tagged-PDF accessibility data), which can embed page text.');
+      warningHandler(STRUCT_TREE_REMOVED_WARNING);
     }
   }
 
@@ -428,12 +438,8 @@ export async function rebuildPdfSubset({
   /** @param {{objNum: number, content: string | Uint8Array | import('./writePdfStreams.js').PdfBinaryObject}} obj */
   const pushOutputObj = (obj) => allOutputObjects.push(obj);
 
-  /** @type {Set<number>} */
-  const modifiedPageObjNums = new Set();
-
-  // Redacted pages' trace-text overrides (see the tracing loop below).
   /** @type {Map<number, string>} */
-  const redactTraceTexts = new Map();
+  const replacementPageTexts = new Map();
 
   // Appearance streams the flatten bake references, so synthesized ones still ship when the widgets that owned them do not.
   /** @type {Set<number>} */
@@ -464,10 +470,22 @@ export async function rebuildPdfSubset({
       // rotScale is cross-axis because a quarter-turn /Rotate page's pixelDims have swapped axes relative to the box.
       const pageRotate = ((((pageInfo.rotate || 0) % 360) + 360) % 360);
       const rotScale = pixelDims ? baseWidth / pixelDims.height : 1;
+      // Annotation geometry maps back through the page's unrounded size, so a save leaves an annotation where the file had it.
+      const annotDims = pixelDims ? exactPageDims(pixelDims, overlayBox, pageRotate) : null;
+      const annotScaleX = annotDims ? baseWidth / annotDims.width : 1;
+      const annotScaleY = annotDims ? baseHeight / annotDims.height : 1;
+      const annotRotScale = annotDims ? baseWidth / annotDims.height : 1;
 
       const fillResult = await buildFillItemOps({
         pageAnnotations, pixelDims: pixelDims || null, allocObjNum, pushObj: pushOutputObj, humanReadable, warningHandler,
       });
+
+      // The replacement bypasses the scrub of referenced objects below, so it strips the reviewer's identity itself.
+      const stampEdits = pixelDims ? pageStampEdits({
+        objCache, pageInfo, pageAnnotations, liftedStamps: stampSourcesPages[i] ?? null, toRect: (b) => pageRectToContentRect(b, pixelDims, overlayBox, pageRotate), scrub: !!scrub, warningHandler,
+      }) : { replacements: [], dropObjNums: new Set() };
+      for (const r of stampEdits.replacements) allOutputObjects.push(r);
+      const hasStampDrops = stampEdits.dropObjNums.size > 0;
 
       const fillTextActive = pageAnnotations.some((a) => a.type === 'freetext' && isFillTextRow(a));
 
@@ -572,9 +590,14 @@ export async function rebuildPdfSubset({
       const hasWidgetBake = !!widgetBake;
 
       const hasText = textContentObjStr && textContentObjStr.length > 0;
-      // Redact marks, ink/stamp items, and fill-text freetext rows reach the output as page content rather than annotations, so they must not count here.
-      const hasAnnots = pageAnnotations.some((a) => a.type !== 'redact' && a.type !== 'ink' && a.type !== 'stamp'
-        && !(a.type === 'freetext' && isFillTextRow(a)));
+      // A scrub writes every markup from its row, because the source annotation holds its author's name and dates.
+      // On a redacted page, `buildReplacementPageDict` drops source annotations under redaction rects by its own test, so surviving markups must be written from rows.
+      /** @type {Map<Annotation, number>} */
+      const keptMarkup = scrub || redactByPage.has(i) ? new Map() : rowsLeftToSource(pageAnnotations, markupSourcesPages[i], pageInfo.objText, objCache);
+      const keptMarkupObjNums = new Set(keptMarkup.values());
+      // Redact marks and fill & sign items reach the output as page content, and a stamp annotation row edits its source object in place, so none is an annotation to write.
+      const hasAnnots = pageAnnotations.some((a) => a.type !== 'redact' && a.type !== 'ink' && a.type !== 'scribeFillSignImage' && a.type !== 'stamp'
+        && !(a.type === 'freetext' && isFillTextRow(a)) && !keptMarkup.has(a));
       const hasFill = !!fillResult || !!fillTextObjStr;
       // Region conversion (`convertRegionsToPaths`), full-page flatten, and broken-Type3 all convert text to paths without an overlay text layer, so this gate must stay independent of `hasText`.
       const hasConvert = convertBrokenType3ToPaths || fullPageSet.has(i) || regionsByPage.has(i);
@@ -582,7 +605,9 @@ export async function rebuildPdfSubset({
       const hasTextEdits = textPatches.has(i);
       const hasImageDeletes = imageDeletes.has(i);
       const hasPathDeletes = pathDeletes.has(i);
-      if (!hasText && !hasAnnots && !hasConvert && !hasRedact && !hasTextEdits && !hasImageDeletes && !hasPathDeletes && !hasFill && !hasWidgetBake) continue;
+      const hasSourceAnnotsToDrop = annotationsPages.length > 0 && pageHasSourceAnnotsToDrop(pageInfo.objText, objCache, linkDestInfo, keptMarkupObjNums);
+      if (!hasText && !hasAnnots && !hasConvert && !hasRedact && !hasTextEdits && !hasImageDeletes && !hasPathDeletes && !hasFill && !hasWidgetBake
+        && !hasSourceAnnotsToDrop && !hasStampDrops) continue;
 
       /** @type {string[]|null} */
       let newContentsArray = null;
@@ -610,13 +635,15 @@ export async function rebuildPdfSubset({
           pathDeletes: pathDeletes.get(i) || null,
           textPatches: textPatches.get(i) || null,
           editFontRefs: editFontRefsByPage?.get(i) || null,
+          // Preserve existing invisible OCR text on marked pages with no replacement overlay so redaction drops only the marked glyphs.
+          stripInvisibleText: !!hasText || !hasRedact,
         });
 
         // When broken-Type3 conversion is the only reason this page is here and nothing changed,
         // leave it for the copy-through loop rather than rewrite it.
         const convertChanged = stripConvertResult.refs !== existingContentsRefs
           || stripConvertResult.xobjEntries.size > 0;
-        if (!hasText && !hasAnnots && !convertChanged && !hasRedact && !hasFill && !hasWidgetBake) continue;
+        if (!hasText && !hasAnnots && !convertChanged && !hasRedact && !hasFill && !hasWidgetBake && !hasSourceAnnotsToDrop && !hasStampDrops) continue;
 
         if (hasText || hasFill) {
           const qSaveStr = 'q\n';
@@ -686,7 +713,8 @@ export async function rebuildPdfSubset({
           newContentsArray.push(`${boxObjNum} 0 R`);
         }
 
-        let existingResourcesStr = resolvePageResources(pageInfo.objText, objCache);
+        // A name the page never draws would carry its object into the output, such as the original of an image redacted on another page.
+        let existingResourcesStr = prunePageResources(pageInfo.objText, objCache);
         // The original forms still hold the removed text.
         // Any name left in /XObject keeps them referenced, so they ship in the output.
         if ((hasRedact || hasTextEdits || hasImageDeletes || hasPathDeletes) && stripConvertResult.redactedFormNames && stripConvertResult.redactedFormNames.size > 0
@@ -727,6 +755,11 @@ export async function rebuildPdfSubset({
         resourcesObjNum = nextObjNum++;
         allOutputObjects.push({ objNum: resourcesObjNum, content: `${resourcesObjNum} 0 obj\n${mergedResourcesStr}\nendobj\n\n` });
         pageResourcesTraceStr = mergedResourcesStr;
+      } else {
+        // A page rewritten for its annotations alone gets pruned resources as well, so a name it never draws carries nothing into the output.
+        pageResourcesTraceStr = prunePageResources(pageInfo.objText, objCache);
+        resourcesObjNum = nextObjNum++;
+        allOutputObjects.push({ objNum: resourcesObjNum, content: `${resourcesObjNum} 0 obj\n${pageResourcesTraceStr}\nendobj\n\n` });
       }
 
       /** @type {string[]} */
@@ -735,42 +768,38 @@ export async function rebuildPdfSubset({
         const outputDims = { width: baseWidth, height: baseHeight };
         // `type == null` is a legacy highlight (UI/consolidated annots omit `type`).
         // 'redact' must never be emitted as an annotation; marks are applied destructively instead.
-        const highlightAnns = pageAnnotations.filter((a) => a.type == null || TEXT_MARKUP_ANNOT_TYPES.has(a.type));
-        const consolidated = consolidateAnnotations(highlightAnns, annotationOcrArr?.[i] || pageObj);
-        const pageForEmit = consolidated.length > 0 ? consolidated : highlightAnns;
-        const transformed = pageForEmit.map((a) => overlayAnnotationBbox(a, scaleX, scaleY, tx, ty, pageRotate, baseWidth, baseHeight, rotScale));
+        const highlightAnns = pageAnnotations.filter((a) => (a.type == null || TEXT_MARKUP_ANNOT_TYPES.has(a.type)) && !keptMarkup.has(a));
+        const transformed = upgradeTextMarkupRows(highlightAnns, annotationOcrArr?.[i] || pageObj, docFonts)
+          .map((a) => overlayAnnotationBbox(a, annotScaleX, annotScaleY, tx, ty, pageRotate, baseWidth, baseHeight, annotRotScale));
         const { objectTexts, annotRefs } = buildHighlightAnnotObjects(transformed, nextObjNum, outputDims, warningHandler, !!scrub);
         for (const t of objectTexts) allOutputObjects.push({ objNum: nextObjNum++, content: t });
         const shapeAnns = pageAnnotations.filter((a) => SHAPE_ANNOT_TYPES.has(a.type))
-          .map((a) => overlayAnnotationBbox(a, scaleX, scaleY, tx, ty, pageRotate, baseWidth, baseHeight, rotScale));
+          .map((a) => overlayAnnotationBbox(a, annotScaleX, annotScaleY, tx, ty, pageRotate, baseWidth, baseHeight, annotRotScale));
         const shapes = buildShapeAnnotObjects(shapeAnns, nextObjNum, outputDims, warningHandler, !!scrub);
         for (const t of shapes.objectTexts) allOutputObjects.push({ objNum: nextObjNum++, content: t });
         const freeTextAnns = pageAnnotations.filter((a) => a.type === 'freetext' && !isFillTextRow(a))
-          .map((a) => overlayAnnotationBbox(a, scaleX, scaleY, tx, ty, pageRotate, baseWidth, baseHeight, rotScale));
+          .map((a) => overlayAnnotationBbox(a, annotScaleX, annotScaleY, tx, ty, pageRotate, baseWidth, baseHeight, annotRotScale));
         const ft = buildFreeTextAnnotObjects(freeTextAnns, nextObjNum, outputDims, warningHandler, !!scrub);
         for (const t of ft.objectTexts) allOutputObjects.push({ objNum: nextObjNum++, content: t });
         const textAnns = pageAnnotations.filter((a) => a.type === 'text')
-          .map((a) => overlayAnnotationBbox(a, scaleX, scaleY, tx, ty, pageRotate, baseWidth, baseHeight, rotScale));
+          .map((a) => overlayAnnotationBbox(a, annotScaleX, annotScaleY, tx, ty, pageRotate, baseWidth, baseHeight, annotRotScale, pageMetricsArr[i].rotation || 0));
         const textAnnots = buildTextAnnotObjects(textAnns, nextObjNum, outputDims, warningHandler, !!scrub);
         for (const t of textAnnots.objectTexts) allOutputObjects.push({ objNum: nextObjNum++, content: t });
         const linkAnns = pageAnnotations.filter((a) => a.type === 'link')
-          .map((a) => overlayAnnotationBbox(a, scaleX, scaleY, tx, ty, pageRotate, baseWidth, baseHeight, rotScale));
+          .map((a) => overlayAnnotationBbox(a, annotScaleX, annotScaleY, tx, ty, pageRotate, baseWidth, baseHeight, annotRotScale));
         const linkAnnots = buildLinkAnnotObjects(linkAnns, nextObjNum, outputDims, linkPageObjNums || [], warningHandler);
         for (const t of linkAnnots.objectTexts) allOutputObjects.push({ objNum: nextObjNum++, content: t });
         extraAnnotRefs = [...annotRefs, ...shapes.annotRefs, ...ft.annotRefs, ...textAnnots.annotRefs, ...linkAnnots.annotRefs];
       }
 
+      const dropAnnotObjNums = widgetBake || hasStampDrops ? new Set([...(widgetBake ? widgetBake.dropObjNums : []), ...stampEdits.dropObjNums]) : null;
       const newPageObj = buildReplacementPageDict(pageInfo.objNum, pageInfo.objText, newContentsArray, resourcesObjNum, pagesRootObjNum,
         extraAnnotRefs, objCache, keptPageObjNums, pageMetricsArr[i].rotation || 0, redactByPage.get(i) || null, linkDestInfo,
-        widgetBake ? widgetBake.dropObjNums : null);
+        dropAnnotObjNums, keptMarkupObjNums);
       allOutputObjects.push({ objNum: pageInfo.objNum, content: newPageObj });
-      modifiedPageObjNums.add(pageInfo.objNum);
 
       // The rebuilt resources text rides along because the trace resolves refs only against the original file and would otherwise never reach the original fonts/xobjects the page still needs.
-      // Flattened pages trace their replacement dict too, so the dropped widget and field objects orphan instead of being copied.
-      if (hasRedact || hasTextEdits || hasImageDeletes || hasPathDeletes || hasWidgetBake) {
-        redactTraceTexts.set(pageInfo.objNum, pageResourcesTraceStr ? `${newPageObj}\n${pageResourcesTraceStr}` : newPageObj);
-      }
+      replacementPageTexts.set(pageInfo.objNum, pageResourcesTraceStr ? `${newPageObj}\n${pageResourcesTraceStr}` : newPageObj);
     }
 
     for (const pdfFont of pdfFontsUsed) {
@@ -815,7 +844,7 @@ export async function rebuildPdfSubset({
   for (const i of pageIndices) {
     if (i >= pages.length) continue;
     const pageInfo = pages[i];
-    if (modifiedPageObjNums.has(pageInfo.objNum)) continue;
+    if (replacementPageTexts.has(pageInfo.objNum)) continue;
 
     // Must run before composePageRotation, which takes the base /Rotate from the page itself because the new root carries none.
     let pageText = writeInheritedPageAttrs(pageInfo.objText, pageInfo);
@@ -838,8 +867,8 @@ export async function rebuildPdfSubset({
   for (const i of pageIndices) {
     if (i >= pages.length) continue;
     const rewritten = rewrittenPageTexts.get(pages[i].objNum);
-    // Redacted pages trace their replacement dict, never the original: tracing the original would copy the unredacted content streams and dropped annots into the output as orphans.
-    tracingTexts.push(rewritten || redactTraceTexts.get(pages[i].objNum) || pages[i].objText);
+    // Walking the original page dict for a replaced page would copy dropped content streams and annotations into the output as orphans.
+    tracingTexts.push(rewritten || replacementPageTexts.get(pages[i].objNum) || pages[i].objText);
   }
   // Form clones created for redaction reference fonts/images the original (untraced) form dicts used to reach, so their generated dict texts stand in for those originals here.
   if (conversionState && Array.isArray(conversionState.redactTraceTexts)) {
