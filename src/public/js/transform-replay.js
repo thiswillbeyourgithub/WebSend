@@ -78,7 +78,7 @@
                 delete preBWData[replaceIdx];
             }
 
-            window.ReceiveCard.setCardImage(replaceIdx, new Blob([currentData], { type: currentMimeType }));
+            window.ReceiveCard.setCardImage(replaceIdx, new Blob([result.data], { type: result.mimeType }));
 
             logger.success(`Transform applied locally (${transforms.length} ops)`);
             showToast(i18n.t('receive.imageReplaced'), { type: 'success' });
