@@ -14,12 +14,12 @@
   "/js/ocr-rescale.js": "sha384-5M5fQCXV2I9KB8Vmt0xEBD8WrkfdHFsTzn2pPC3F1JDAOt8GEqiVTNWQyPLY7Tgn",
   "/js/pairing.js": "sha384-jK5tg1rK6tLbs1fvcyUw2aihK5YPdqS9RvdPuQ4RX3WgSHwSYc2rlqtNSPQprVK8",
   "/js/pdf-builder.js": "sha384-CyO5TKKXJdtZTcfcXkZwriItvfC60Mzed8gPtfCKnVZmwqToTUjVl6/w1Biwh0b/",
-  "/js/peer-ui.js": "sha384-LTPGF18+5jFBGR0I9E2w/S8qCTnPg31f9dtJwBFDrgGI1HalzQMpKf/9ZrcT9zM6",
+  "/js/peer-ui.js": "sha384-DACjoPt0PCp5I8nkvvnuOEWWdv1dvvWc6YIBgm6cn3E+3eaRwQ/XtGx1f2B1o/P7",
   "/js/protocol.js": "sha384-EX/4gwiQ2//wiPoq9ypn7paFWw0Put69BHBjAKpIh4HZFICPQu4Ve697daZYkzI0",
   "/js/qr-parse.js": "sha384-cY4SfyiNgOoSNp8QqN3UR67ht0XPufW4tGnmNpmPww4vzInzlgsiIOjX5aYOVQJI",
   "/js/qrcode.min.js": "sha384-Pn4WGPRlfGBG35GuO+TYy1tN3eSEkvKVftH5UIkP3YyEgd5aA8fpE3V2nhNKVEs3",
   "/js/receive-card.js": "sha384-x8vMzZZDAgweK87uBvoorsKvW1eMvmTVkFvr3HY7GtE2q3/0nRIdmOhxkAhfa92X",
-  "/js/receive-export.js": "sha384-8u2hecjAh9ClesXttv/M26ei5uCpFfuSWtTPxOI/dfG6uWwB6t5uP8wmBCP3NgSy",
+  "/js/receive-export.js": "sha384-q28xLsbSKJAvrDcFqCsQtUNfvXuobIDp++WZPezP6atcTmML6oHX1qizzjKjr5AB",
   "/js/receive-flow.js": "sha384-XqLlXVhq8j3AkhaaBoaQ+ehyxR5La/NWkQZG+31wAE/ND+h0x/97unk91t/wbHoC",
   "/js/scribe-handle.js": "sha384-sT/oBnggwRuWbkkBuW2DhJByI2ut+8Z1Z1NsZMYLTOmfurrtLPPyFPuTXD1dCXjr",
   "/js/segment-stream.js": "sha384-vYPirWIlAZuqrya8JHRylowxpn1RbvWAk0pe/MYpISoweEkzL21qRY+VXO29UVMk",
@@ -35,5 +35,5 @@
   "/js/wake-lock.js": "sha384-EFvkQ0W+iVPn5Kd7naYcp+EFfROXvsHeQU5LwMd8vGEKYm6Ajf2BWmFsFZWDJJa7",
   "/js/webrtc.js": "sha384-HJ/v/3mG/hyisilr1BxkrF0PsJDzaCr+6P/ScK179IqegdUGh063zv0TGyhBDZhh",
   "/js/ws-transport.js": "sha384-H7HxKlRnaqe2hZc2viYROwITnrAPib1hwXV7+db73FawkRaSyUm0FhYzbnGF2QMm",
-  "/css/style.css": "sha384-YXZsDC9K5fyBPwUYfX8D/VQ3/yLzzNUiBZ92imv3ba8NmzMqH9PworWgQUlD1ucS"
+  "/css/style.css": "sha384-DEcN3rG8pAZ6oVu7W9UrWIointxr/i3GS8jBRgH9SKfrbCi4qf8trV0mGZYGb6eZ"
 }

@@ -569,7 +569,7 @@
 
         const showCancelButton = () => {
             btn.disabled = false;
-            btn.style.background = '#c62828';
+            btn.style.background = 'var(--danger)';
             btn.textContent = i18n.t('receive.ocrCancel');
             btn.onclick = () => { exportAbort.abort(); };
         };
@@ -647,7 +647,7 @@
             } else if (e.name === 'AbortError' || signal.aborted) {
                 logger.warn('OCR cancelled by user — falling back to plain PDF');
                 window.showToast(i18n.t('receive.ocrCancelledFallback'));
-                btn.style.background = '#1565c0';
+                btn.style.background = 'var(--accent)';
                 btn.disabled = true;
                 await generatePlainPdf();
                 return;
@@ -667,7 +667,7 @@
             // stomp its state.
             if (btn.__activeExportAbort === exportAbort) {
                 btn.disabled = false;
-                btn.style.background = '#1565c0';
+                btn.style.background = 'var(--accent)';
                 btn.onclick = null;
                 btn.__activeExportAbort = null;
             }

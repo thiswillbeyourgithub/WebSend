@@ -32,13 +32,13 @@
         const prefix = isRelay ? '🔄 ' : '⚡ ';
         infoDiv.textContent = prefix + info.details;
         if (isRelay) {
-            infoDiv.style.background = '#fff3e0';
-            infoDiv.style.border = '1px solid #ffcc80';
-            infoDiv.style.color = '#e65100';
+            infoDiv.style.background = 'rgb(var(--warn-rgb) / 0.12)';
+            infoDiv.style.border = '1px solid rgb(var(--warn-rgb) / 0.4)';
+            infoDiv.style.color = 'var(--warn)';
         } else {
-            infoDiv.style.background = '#e3f2fd';
-            infoDiv.style.border = '1px solid #90caf9';
-            infoDiv.style.color = '#1565c0';
+            infoDiv.style.background = 'rgb(var(--accent-rgb) / 0.1)';
+            infoDiv.style.border = '1px solid rgb(var(--accent-rgb) / 0.4)';
+            infoDiv.style.color = 'var(--accent)';
         }
 
         // One-time hint when the HTTP-relay fallback wins. The badge alone
@@ -64,7 +64,7 @@
         if (!section || !infoDiv) return;
         section.classList.remove('hidden');
         const verifiedEl = document.createElement('div');
-        verifiedEl.style.cssText = 'margin-top: 6px; color: #2e7d32; font-weight: bold;';
+        verifiedEl.style.cssText = 'margin-top: 6px; color: var(--ok); font-weight: bold;';
         verifiedEl.textContent = i18n.t('connection.verified');
         infoDiv.appendChild(verifiedEl);
     }

@@ -126,7 +126,9 @@ WebSend/
         │                   #   picked up automatically without any cache-name bump
         │
         ├── css/
-        │   └── style.css   # All styles: dark theme, large touch targets for accessibility,
+        │   └── style.css   # All styles: light + dark theme tokens (--bg, --accent #8a5cf0 /
+        │                   #   #b48bff, ...; dark values as --d-* remapped by the OS
+        │                   #   preference or data-theme), large touch targets for accessibility,
         │                   #   responsive layout, crop modal, logs panel; @font-face
         │                   #   for the vendored Atkinson Hyperlegible Next UI font
         │
