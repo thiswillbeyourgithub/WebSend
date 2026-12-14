@@ -276,7 +276,7 @@ WebSend/
         │   ├── logger.js   # In-memory log buffer with UI panel (slide-up overlay).
         │   │               #   Supports info/success/warn/error/debug levels.
         │   │               #   DEV mode (toggled via server config) enables verbose output
-        │   ├── i18n.js     # Internationalization: English + French. Detects browser locale,
+        │   ├── i18n.js     # Internationalization: English + French. Detects browser locale (first supported entry of navigator.languages),
         │   │               #   applies translations via data-i18n (textContent) plus
         │   │               #   data-i18n-placeholder / -title / -aria-label / -alt attributes.
         │   │               #   Assigns window.i18n so window.i18n-guarded callers

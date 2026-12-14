@@ -636,10 +636,16 @@ const i18n = (function() {
             console.log(`[i18n] Restored saved locale: ${currentLocale}`);
             return currentLocale;
         }
-        const browserLang = navigator.language || navigator.userLanguage || 'en';
-        // If locale starts with 'fr', use French
-        currentLocale = browserLang.toLowerCase().startsWith('fr') ? 'fr' : 'en';
-        console.log(`[i18n] Detected locale: ${browserLang}, using: ${currentLocale}`);
+        // Walk the visitor's languages in preference order and keep the first
+        // one we translate: ['de-DE', 'fr-FR', 'en'] gives 'fr', not 'en'.
+        const prefs = (navigator.languages && navigator.languages.length)
+            ? navigator.languages
+            : [navigator.language || navigator.userLanguage || 'en'];
+        const match = prefs
+            .map(lang => String(lang).toLowerCase().split('-')[0])
+            .find(base => translations[base]);
+        currentLocale = match || 'en';
+        console.log(`[i18n] Detected locales: ${prefs.join(', ')}, using: ${currentLocale}`);
         return currentLocale;
     }
 

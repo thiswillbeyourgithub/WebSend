@@ -176,3 +176,25 @@ test('every i18n key referenced in HTML/JS is defined in both locales', () => {
     assert.deepEqual(missing, [],
         `referenced i18n keys not defined in both locales: ${missing.join(', ')}`);
 });
+
+// detectLocale walks navigator.languages in preference order and keeps the
+// first supported one, so a German speaker who also lists French gets French
+// instead of falling back to English on the first entry.
+function withLanguages(languages, language) {
+    const win = loadI18n();
+    Object.defineProperty(win.navigator, 'languages', { value: languages, configurable: true });
+    Object.defineProperty(win.navigator, 'language', { value: language, configurable: true });
+    return win.__i18n;
+}
+
+test('detectLocale picks the first supported entry of navigator.languages', () => {
+    assert.equal(withLanguages(['de-DE', 'fr-FR', 'en'], 'de-DE').detectLocale(), 'fr');
+    assert.equal(withLanguages(['de-DE', 'en-GB', 'fr'], 'de-DE').detectLocale(), 'en');
+    assert.equal(withLanguages(['FR-ca'], 'FR-ca').detectLocale(), 'fr');
+});
+
+test('detectLocale falls back to navigator.language, then English', () => {
+    assert.equal(withLanguages(undefined, 'fr-BE').detectLocale(), 'fr');
+    assert.equal(withLanguages([], 'fr').detectLocale(), 'fr');
+    assert.equal(withLanguages(['de', 'it'], 'de').detectLocale(), 'en');
+});
