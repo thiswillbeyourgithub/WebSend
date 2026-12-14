@@ -689,6 +689,15 @@ h1 {
     background: rgb(var(--fg-rgb) / 0.25);
 }
 
+/* Day / night toggle: same look as the cog, just left of it. Shows the
+ * sun in dark mode (click for day) and the moon in light mode. */
+.kebab-btn.theme-toggle-btn {
+    right: 64px;
+}
+.theme-moon { display: none; }
+:root[data-theme="light"] .theme-moon { display: block; }
+:root[data-theme="light"] .theme-sun { display: none; }
+
 /* Dark overlay behind sidebar */
 .sidebar-overlay {
     position: fixed;

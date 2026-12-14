@@ -280,6 +280,7 @@ const i18n = (function() {
             'menu.language': 'Language',
             'menu.connection': 'Connection',
             'menu.settings': 'Settings',
+            'menu.theme': 'Day / night theme',
             'menu.devMode': 'DEV mode enabled',
             'menu.prodMode': 'Production mode',
             // The issues URL is appended as a real <a> by sidebar.js, so this
@@ -573,6 +574,7 @@ const i18n = (function() {
             'menu.language': 'Langue',
             'menu.connection': 'Connexion',
             'menu.settings': 'Paramètres',
+            'menu.theme': 'Thème jour / nuit',
             'menu.devMode': 'Mode DEV activé',
             'menu.prodMode': 'Mode production',
             'maintenance.banner': '\u26a0\ufe0f Instance de développement, redémarrée {age}. Elle est en cours de modification et peut être temporairement cassée. Si quelque chose ne va pas, revenez dans quelques heures. Si le problème persiste, ouvrez un ticket sur ',

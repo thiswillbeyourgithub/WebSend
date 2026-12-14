@@ -12,7 +12,9 @@
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
     <link rel="apple-touch-icon" href="/icons/icon-192.png">
-    <link rel="stylesheet" href="/css/style.css" integrity="sha384-DEcN3rG8pAZ6oVu7W9UrWIointxr/i3GS8jBRgH9SKfrbCi4qf8trV0mGZYGb6eZ" crossorigin="anonymous">
+    <link rel="stylesheet" href="/css/style.css" integrity="sha384-YiMjnaTcDO1p7RniWS3jIH7MJs0VOLGpiJ+vFJlMLBCkUgADrgJDIjTEGQZJOsMF" crossorigin="anonymous">
+    <!-- Sets data-theme before the first paint: must stay a classic sync script after the stylesheet -->
+    <script src="/js/theme.js" integrity="sha384-F/pLN2DKouVTPD3ujjkKT9NjX1D72MuZKDewT4mYbBne5XcLHIUX71jneUlOob8L"></script>
 </head>
 <body>
     <!-- Sidebar markup and wiring injected by sidebar.js (shared with receive/send pages) -->
@@ -100,8 +102,8 @@
     </div>
 
     <script src="/js/eruda-loader.js" integrity="sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13"></script>
-    <script src="/js/i18n.js" integrity="sha384-K7BqI2+fbvsuAnFwbcp69vj3aUI6c2yM/K9z/93RFhSRN/3A0rsWR5P+PHOyPVIE"></script>
-    <script src="/js/sidebar.js" integrity="sha384-NIAxgFpCiKxMztVPINLp4nIsI01Cm7Z5ICOsouZAgXMoIJKINRvUrg/SB9bggSpb"></script>
+    <script src="/js/i18n.js" integrity="sha384-hkafpBwjoYeYhwCNHVcd60kGeJ2HEkVrKENNaNPT4HTyQ8+OomQJKPGS+pjldjW3"></script>
+    <script src="/js/sidebar.js" integrity="sha384-eupU1gFS3eWoxe1qQguHwGEggDxykM36OY8iEFGlcB9nIqe3x1G06Fqy8GKGlYfT"></script>
     <script>
         // Initialize i18n (detect locale and apply translations), then build shared sidebar
         i18n.init();

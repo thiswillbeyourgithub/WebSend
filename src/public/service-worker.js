@@ -27,6 +27,7 @@ const STATIC_ASSETS = [
     '/receive.html',
     '/send.html',
     '/css/style.css',
+    '/js/theme.js',
     '/js/i18n.js',
     '/js/logger.js',
     '/js/noble-ml-kem1024.js',

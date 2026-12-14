@@ -445,7 +445,7 @@ WebSend/
         │   │               #   resetForReconnect() keeps queued blobs across a full
         │   │               #   reconnect, dropping only their session-bound
         │   │               #   SegmentSenders. Exposes window.SenderSend
-        │   ├── sidebar.js # Shared sidebar (kebab button, overlay, language selector,
+        │   ├── sidebar.js # Shared sidebar (kebab button, day/night toggle button, overlay, language selector,
         │   │               #   connection info, logs/about actions, DEV badge, app version)
         │   │               #   used by index/receive/send. Exposes buildSidebar(),
         │   │               #   initSidebar(), updateDevBadge() (also on window) so each
@@ -460,6 +460,10 @@ WebSend/
         │   │               #   (shouldShowMaintenanceBanner / MAINTENANCE_BANNER_MAX_AGE_MS);
         │   │               #   a long-running DEV instance shows the DEV badge but no
         │   │               #   banner. A missing serverStartedAt fails open (banner shown)
+        │   ├── theme.js   # Day / night theme (classic sync script in <head>, before first paint):
+        │   │               #   stored choice (localStorage websend.theme) else prefers-color-scheme,
+        │   │               #   sets data-theme + meta theme-color, flips on any [data-theme-toggle].
+        │   │               #   Copy of psymap's web/theme.js with another storage key.
         │   ├── transfer-stats.js # Pure helpers to format transfer progress (rate,
         │   │               #   percent, ETA) into "42%  1.2 MB/s  14s" labels, plus
         │   │               #   createRateTracker(), the attempt-local rate tracker both
