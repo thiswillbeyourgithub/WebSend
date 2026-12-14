@@ -23,7 +23,7 @@
   "/js/receive-flow.js": "sha384-XqLlXVhq8j3AkhaaBoaQ+ehyxR5La/NWkQZG+31wAE/ND+h0x/97unk91t/wbHoC",
   "/js/scribe-handle.js": "sha384-sT/oBnggwRuWbkkBuW2DhJByI2ut+8Z1Z1NsZMYLTOmfurrtLPPyFPuTXD1dCXjr",
   "/js/segment-stream.js": "sha384-vYPirWIlAZuqrya8JHRylowxpn1RbvWAk0pe/MYpISoweEkzL21qRY+VXO29UVMk",
-  "/js/sender-camera.js": "sha384-oNJ9NYzzBe1fjLdZ86HgaJlFl/dh/2c7Px4zR8tIRivB5wwO1g1BPGwuER0Kpzbg",
+  "/js/sender-camera.js": "sha384-2Q3ub5TXqv1ElGtk6RWFJjfWJOZd24ZJc4yWyfVn7pDh1RIlmF0J2E8n1VnwiPxw",
   "/js/sender-connect.js": "sha384-u8x721N42pc9IFWWll2+do3IullHndjjp5QlMZMWXI/yden4IdkFIKJpv/PziURB",
   "/js/sender-gallery.js": "sha384-m5ywzA1eqOBVDeFTFz1RIDkk3wkfRye+99uTcpxf7sZ9iTbJA906VHTpm7dmteEB",
   "/js/sender-send.js": "sha384-kqKox21EzlwQNYvW5jjw+l8Vg0WYr12f9JW0Up/J1y0E6t8Bo6CttpgU8WFftyIR",
@@ -36,5 +36,5 @@
   "/js/wake-lock.js": "sha384-EFvkQ0W+iVPn5Kd7naYcp+EFfROXvsHeQU5LwMd8vGEKYm6Ajf2BWmFsFZWDJJa7",
   "/js/webrtc.js": "sha384-HJ/v/3mG/hyisilr1BxkrF0PsJDzaCr+6P/ScK179IqegdUGh063zv0TGyhBDZhh",
   "/js/ws-transport.js": "sha384-H7HxKlRnaqe2hZc2viYROwITnrAPib1hwXV7+db73FawkRaSyUm0FhYzbnGF2QMm",
-  "/css/style.css": "sha384-YiMjnaTcDO1p7RniWS3jIH7MJs0VOLGpiJ+vFJlMLBCkUgADrgJDIjTEGQZJOsMF"
+  "/css/style.css": "sha384-+UfBSmXe3lvcK8QFUF1AtmYNYELbtM6QWE9AUaDJ6bX3Keb2IrJJOvFTLHzzaZ0P"
 }

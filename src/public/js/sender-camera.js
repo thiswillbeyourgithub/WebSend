@@ -14,6 +14,11 @@
 (function () {
     'use strict';
 
+    // Honour prefers-reduced-motion for the jump to the camera view.
+    function scrollBehavior() {
+        return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    }
+
     // -- Camera/scanner state --
     let scannerStream = null;
     let captureStream = null;
@@ -79,7 +84,7 @@
             document.getElementById('start-scan-btn').disabled = true;
 
             video.addEventListener('loadeddata', () => {
-                container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                container.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
             }, { once: true });
 
             requestAnimationFrame(scanFrame);
@@ -221,7 +226,7 @@
             _logger.info(`Camera resolution: ${settings.width}x${settings.height}`);
 
             video.addEventListener('loadeddata', () => {
-                container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                container.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
                 if (detectEnabled) startDetectionLoop();
             }, { once: true });
             return true;

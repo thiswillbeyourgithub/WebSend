@@ -1944,6 +1944,18 @@ footer {
     to { opacity: 0; }
 }
 
+/* Reduced motion: no smooth scroll, slides and hover lifts become instant,
+ * the toast appears without sliding. Fades are kept (opacity is not motion)
+ * and so is the loading spinner (it tells the user something is running).
+ * .toast-fade-out must keep its animation: logger.js removes the toast on
+ * animationend. */
+@media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { transition-duration: 0s !important; }
+    .btn:active { transform: none; }
+    .toast:not(.toast-fade-out) { animation: none; }
+}
+
 /* Wider screens (tablets, landscape phones, desktops): use available space
    instead of being locked to a narrow 500px column */
 @media (min-width: 700px) {
