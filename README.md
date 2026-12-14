@@ -401,6 +401,8 @@ COMPOSE_PROFILES=auth-split       # receiver-only SSO (two hosts), external TURN
 | `ROOMS_MAX_PER_CLIENT` | Cap on live rooms per creator client (IPv4 address or IPv6 /64); `POST /api/rooms` answers 429 with `Retry-After: 60` past it | `100` |
 | `TEST_DISABLE_RATE_LIMIT` | Disable per-client rate limiting and the per-client live-room cap (test escape hatch only) | _(unset)_ |
 
+When Umami is configured, the pages also send a few cookieless events: `pair` (with `role`: `send` or `receive`) once the key confirmation succeeds, `photo-sent` for each photo the receiver verified, and `click` (with `target`) for buttons, labelled only by their `data-track`, `id` or `aria-label`. Button text and links are never used, so no file name ever leaves the browser. Without Umami, `window.trackEvent` does nothing.
+
 ## Firewall (UFW)
 
 If you use UFW, you need to open the ports used by coturn. Note that Docker bypasses UFW's iptables rules by default, so standard `ufw allow` commands won't work for containers.

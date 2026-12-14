@@ -258,6 +258,7 @@
                     }
                 }
                 _logger.success('Queued photo sent and verified by receiver');
+                window.trackEvent?.('photo-sent');
             } catch (e) {
                 // Transient drop before file-start ever left this host:
                 // the receiver saw nothing of this file and will never
@@ -472,6 +473,7 @@
                 }
             }
             _logger.success('Resumed photo sent and verified by receiver');
+            window.trackEvent?.('photo-sent');
         } catch (e) {
             if (e && e.transient) {
                 _logger.warn(`Resumed send paused again on transient drop at record ${e.nextSeq}`);

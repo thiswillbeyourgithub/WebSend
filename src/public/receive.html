@@ -16,6 +16,7 @@
     <!-- Sets data-theme before the first paint: must stay a classic sync script after the stylesheet -->
     <script src="/js/theme.js" integrity="sha384-F/pLN2DKouVTPD3ujjkKT9NjX1D72MuZKDewT4mYbBne5XcLHIUX71jneUlOob8L"></script>
     <script src="/js/error-banner.js" integrity="sha384-z5HFFVUblnxOmiKo8pXYrmB9RR04/HXX3ru0Gke+eyzN2IAK9E9bj6UTsiVnEcBA"></script>
+    <script src="/js/track.js" integrity="sha384-r2zW71/A6ENjlhNsGHEdDlKBZNslavjxPQ8KcO3pWTGsADTzJF6eYY20cjcYju0I"></script>
     <!-- QR Code library - lightweight, no dependencies (local copy to avoid CDN issues) -->
     <script src="/js/qrcode.min.js" integrity="sha384-Pn4WGPRlfGBG35GuO+TYy1tN3eSEkvKVftH5UIkP3YyEgd5aA8fpE3V2nhNKVEs3" crossorigin="anonymous"></script>
 </head>
@@ -1081,6 +1082,7 @@
          */
         function onPairingBound() {
             logger.success('Key-confirm verified: pairing confirmed');
+            trackEvent('pair', { role: 'receive' });
             document.getElementById('waiting-confirmation').classList.add('hidden');
             const statusEl = document.querySelector('#step-connected .status');
             if (statusEl) {
