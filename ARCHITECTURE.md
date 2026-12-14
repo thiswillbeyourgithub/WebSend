@@ -108,6 +108,8 @@ WebSend/
     │                       #   test/unit/changelog.test.mjs fails if package.json's
     │                       #   version has no entry, so a bump needs its notes
     ├── healthcheck.js      # Tiny HTTP health probe used by the Dockerfile HEALTHCHECK
+    ├── .dockerignore       # Deny-all allow-list of the docker build context: only the
+    │                       #   paths the Dockerfile COPYs (add one there when adding a COPY)
     ├── package.json        # Runtime dep: express ^5. Dev deps: @playwright/test,
     │                       #   canvas, jsdom (used by unit / e2e tests only)
     ├── update-sri.js       # SRI hash generator for script/link integrity attributes:

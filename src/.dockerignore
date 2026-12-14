@@ -1,0 +1,14 @@
+# Build context of docker/Dockerfile (compose `context: ../src`).
+# Deny-all allow-list: only what the Dockerfile COPYs gets in, so a new
+# file (a .env, test fixtures, node_modules, scratch notes) can never leak
+# into the image by accident. Add a line here when the Dockerfile COPYs
+# something new. Written with Claude Code.
+*
+!package.json
+!server.js
+!server-helpers.js
+!changelog-loader.js
+!changelog/
+!public/
+!check-sri.js
+!healthcheck.js
