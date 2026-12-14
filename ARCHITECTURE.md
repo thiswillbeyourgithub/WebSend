@@ -450,7 +450,8 @@ WebSend/
         │   │               #   used by index/receive/send. Exposes buildSidebar(),
         │   │               #   initSidebar(), updateDevBadge() (also on window) so each
         │   │               #   page only wires once. updateDevBadge() accepts the full
-        │   │               #   /api/config object, fills the sidebar version line, and
+        │   │               #   /api/config object, fills the sidebar version line and every
+        │   │               #   [data-app-version] (the landing byline "v6.x · by Olivier Cornelis"), and
         │   │               #   applies the instance brand via i18n.setBrand(config.branding).
         │   │               #   In DEV mode it shows the maintenance banner, turning
         │   │               #   config.serverStartedAt into a "restarted X hours/days ago"

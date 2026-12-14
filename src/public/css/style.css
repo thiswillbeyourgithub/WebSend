@@ -159,6 +159,16 @@ h1 {
     margin-bottom: 15px;
 }
 
+/* "v6.1.0 · by Olivier Cornelis" under the landing subtitle */
+.app-byline {
+    text-align: center;
+    font-size: 0.85rem;
+    color: var(--muted);
+    margin: -8px 0 15px;
+}
+.app-byline a { color: var(--accent); text-decoration: none; }
+.app-byline a:hover { text-decoration: underline; }
+
 /* E2E encryption notice shown between title and buttons on index page */
 .e2e-notice {
     text-align: center;

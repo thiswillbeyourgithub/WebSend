@@ -20,6 +20,7 @@ const i18n = (function() {
             // default "WebSend") in t(); see setBrand().
             'app.name': '{brand}',
             'app.subtitle': 'Secure Photo & files Transfer',
+            'app.by': 'by',
             'nav.back': '← Back',
             'common.close': 'Close',
 
@@ -320,6 +321,7 @@ const i18n = (function() {
             // Common
             'app.name': '{brand}',
             'app.subtitle': 'Transfert de Photos & fichiers Sécurisé',
+            'app.by': 'par',
             'nav.back': '← Retour',
             'common.close': 'Fermer',
 

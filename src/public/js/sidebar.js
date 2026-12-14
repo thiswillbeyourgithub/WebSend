@@ -287,6 +287,10 @@ function updateDevBadge(config) {
     if (versionEl && version) {
         versionEl.textContent = 'v' + version;
     }
+    // Page header byline (index.html): same version, house convention.
+    if (version) {
+        document.querySelectorAll('[data-app-version]').forEach(el => { el.textContent = 'v' + version; });
+    }
 }
 
 // Expose as globals so pages can call them without module boilerplate
