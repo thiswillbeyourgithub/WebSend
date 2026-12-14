@@ -265,6 +265,7 @@ The protections listed in [Security Features](#security-features) below address 
 - **Debug logging**: "Logs" button on both sender and receiver pages for troubleshooting, with optional verbose DEV mode. A vendored [eruda](https://github.com/liriliri/eruda) mobile devtools console can be opened on demand by appending `?debug=1` to any page URL or by 5-tapping the DEV badge in the sidebar. Once opened it stays on across reloads (sticky `eruda-persist` flag in localStorage); append `?debug=0` once to turn the auto-load back off
 - **Configurable file types**: `ALLOWED_FILE_TYPES` env var restricts uploads to images (`ONLY_IMAGES`), images + PDFs (`IMAGE_OR_PDF`), or anything (`ANY`, default)
 - **Custom branding**: `BRANDING` env var renames the instance across the landing page, browser tab, sidebar header and About modal, and as the default downloaded-file name prefix (default `WebSend`)
+- **What's new popup**: release notes in English and French (one `src/changelog/<version>/changelog.md` per release), opened from the sidebar, and automatically on the landing page after an update with only the changes since your last visit
 - **Large button UI**: designed for usability by non-technical users
 - **No heavy frameworks**: vanilla HTML5 + CSS + JavaScript only
 
@@ -475,6 +476,8 @@ The project uses a three-tier test suite:
 | End-to-end | `npm run test:e2e` | Two real browsers via Playwright (sender + receiver round-trip, OCR searchable-PDF export; the OCR spec needs `pdftotext` from poppler-utils and is skipped without it) | ~30s |
 
 Run `npm test` (= unit + HTTP) for the fast inner loop, or `npm run test:all` for everything. A pre-push git hook (in `.githooks/pre-push`, auto-wired by `npm install` via the `prepare` script) runs `npm test` before every push.
+
+Release notes: bumping `version` in `src/package.json` requires a matching `src/changelog/<version>/changelog.md` (the unit suite fails otherwise, so the pre-push hook blocks it). The format is documented at the top of `src/changelog-loader.js`: one English bullet per change, its `fr:` translation on the next line, and optionally the commit hashes in brackets.
 
 Known testing gaps (frontend modules like `webrtc.js`/`logger.js`/`i18n.js`, the export modal, crop tool, transform-replay protocol, integrity-retry paths, the service worker, healthcheck, and SSO) are listed in [ARCHITECTURE.md](ARCHITECTURE.md#testing).
 

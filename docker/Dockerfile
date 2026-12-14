@@ -32,6 +32,8 @@ RUN apk upgrade --no-cache \
 # Copy application files
 COPY server.js ./
 COPY server-helpers.js ./
+COPY changelog-loader.js ./
+COPY changelog/ ./changelog/
 COPY public/ ./public/
 COPY check-sri.js ./
 COPY healthcheck.js ./

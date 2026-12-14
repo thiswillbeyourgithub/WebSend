@@ -1865,6 +1865,42 @@ footer {
     cursor: pointer;
 }
 
+/* "What's new" popup (changelog.js), on top of the About modal styles */
+.changelog-release {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 22px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--line);
+}
+
+.changelog-date {
+    font-size: 0.8rem;
+    font-weight: normal;
+    color: var(--muted);
+}
+
+.changelog-cat {
+    margin: 10px 0 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+}
+
+.changelog-scroll li {
+    margin-bottom: 4px;
+}
+
+.changelog-commit {
+    font-family: ui-monospace, monospace;
+    font-size: 0.75rem;
+    opacity: 0.8;
+}
+
 /* ============ Toast Notifications ============ */
 /*
  * Non-blocking inline notifications that replace alert() popups.

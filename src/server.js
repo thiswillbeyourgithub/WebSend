@@ -11,6 +11,7 @@ const http = require('http');
 const { WebSocketServer } = require('ws');
 const { version: APP_VERSION } = require('./package.json');
 const helpers = require('./server-helpers');
+const { loadChangelogs, compareVersions } = require('./changelog-loader');
 const proxyaddr = require('proxy-addr');
 
 const app = express();
@@ -865,6 +866,30 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use('/vendor', express.static(path.join(__dirname, 'public', 'vendor')));
 app.use('/scribe', express.static(path.join(__dirname, 'public', 'vendor', 'scribe.js-ocr')));
 app.use('/tessdata', express.static(path.join(__dirname, 'public', 'vendor', 'tessdata')));
+
+// Release notes for the "What's new" popup, parsed once at startup from
+// changelog/<version>/changelog.md. A malformed file must not take the whole
+// app down: log it and serve an empty list (the unit tests catch it earlier).
+let CHANGELOG_RELEASES = [];
+try {
+    CHANGELOG_RELEASES = loadChangelogs(path.join(__dirname, 'changelog'));
+    if (!CHANGELOG_RELEASES.some(r => r.version === APP_VERSION)) {
+        console.warn(`WARNING: no changelog/${APP_VERSION}/changelog.md for the current version`);
+    }
+} catch (err) {
+    console.error(`ERROR: could not load the changelogs: ${err.message}`);
+}
+
+// ?since=X.Y.Z keeps only the releases newer than X.Y.Z (the "what changed
+// since your last visit" popup), so the client needs no version comparison.
+app.get('/api/changelog', (req, res) => {
+    const since = typeof req.query.since === 'string' && /^\d+\.\d+\.\d+$/.test(req.query.since)
+        ? req.query.since : null;
+    const releases = since
+        ? CHANGELOG_RELEASES.filter(r => compareVersions(r.version, since) > 0)
+        : CHANGELOG_RELEASES;
+    res.json({ version: APP_VERSION, releases });
+});
 
 // Endpoint to get ICE server configuration
 app.get('/api/config', (req, res) => {

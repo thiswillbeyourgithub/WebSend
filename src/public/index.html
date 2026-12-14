@@ -12,7 +12,7 @@
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
     <link rel="apple-touch-icon" href="/icons/icon-192.png">
-    <link rel="stylesheet" href="/css/style.css" integrity="sha384-DkYfqkmkuvM6SNv22tATnpilvfyeNXnyAE7G5TFVrYpc1NiP7um+dPlTjaGlEqcc" crossorigin="anonymous">
+    <link rel="stylesheet" href="/css/style.css" integrity="sha384-flgDrWhgYsMyxS65xKntdU/Y0y8Rb8vEX7VVNd7U6pNC3RUrXn4cV0nFuY767D9K" crossorigin="anonymous">
     <!-- Sets data-theme before the first paint: must stay a classic sync script after the stylesheet -->
     <script src="/js/theme.js" integrity="sha384-F/pLN2DKouVTPD3ujjkKT9NjX1D72MuZKDewT4mYbBne5XcLHIUX71jneUlOob8L"></script>
 </head>
@@ -103,8 +103,9 @@
     </div>
 
     <script src="/js/eruda-loader.js" integrity="sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13"></script>
-    <script src="/js/i18n.js" integrity="sha384-godFbvq+85EIvoS1UT4ejcxBUYu1Sgxa07VgJbq+eLd+Wur4Y93CFFuu0IIlWJKh"></script>
-    <script src="/js/sidebar.js" integrity="sha384-I/tuUF3S7h+OPMoOeFTCTXMYc2NtNct1GQzj4do3f8MbBffkgwtttdwccuVwrVxG"></script>
+    <script src="/js/i18n.js" integrity="sha384-tgHm65ZviJN2IUCESo55k6b81x2mV6uJea9vN2KxFD0yiETIhQJNm3L5l5nLgkL+"></script>
+    <script src="/js/sidebar.js" integrity="sha384-JQAciOsgug0xlF+KKjPSPFztvoljERJt5K1s8cJcDRHcjY762gSHYw3aZ8GDIeRJ"></script>
+    <script src="/js/changelog.js" integrity="sha384-PTPfMghyNI8JJSn9WZeMcsPLiNN01qFTudxcANbq7vKxsLvJV8U5rRy64RJ72Idf"></script>
     <script>
         // Initialize i18n (detect locale and apply translations), then build shared sidebar
         i18n.init();
@@ -150,6 +151,7 @@
         // Fetch server config to update DEV badge and sidebar version
         fetch('/api/config').then(r => r.json()).then(config => {
             updateDevBadge(config); // defined in sidebar.js — also fills version
+            if (window.changelog) changelog.maybeAutoOpen(config.version); // "What's new" since last visit
             // Split auth (AUTH_SCOPE=receiver): the OPEN sender host cannot
             // create a room (receiving requires the SSO gate's identity header),
             // so the Receive button is a dead end there. Hide it when we are on

@@ -97,6 +97,16 @@ WebSend/
     │                       #   derivation, clientIpKey: the per-client key, IPv4
     │                       #   as is, IPv4-mapped IPv6 as IPv4, other IPv6 as its
     │                       #   /64). Unit-tested
+    ├── changelog-loader.js # Strict parser for changelog/<X.Y.Z>/changelog.md (EN bullet,
+    │                       #   "fr:" twin on the next line, optional [sha, ...] commit
+    │                       #   list, sections New features / Improvements / Bug fixes /
+    │                       #   Security / Documentation). server.js loads it once at
+    │                       #   startup for GET /api/changelog. Unit-tested
+    ├── changelog/          # Release notes, one <X.Y.Z>/changelog.md per release
+    │                       #   (1.0.0 to 6.0.0 backfilled from git history). Lives under
+    │                       #   src/ because src/ is the docker build context.
+    │                       #   test/unit/changelog.test.mjs fails if package.json's
+    │                       #   version has no entry, so a bump needs its notes
     ├── healthcheck.js      # Tiny HTTP health probe used by the Dockerfile HEALTHCHECK
     ├── package.json        # Runtime dep: express ^5. Dev deps: @playwright/test,
     │                       #   canvas, jsdom (used by unit / e2e tests only)
@@ -445,8 +455,16 @@ WebSend/
         │   │               #   resetForReconnect() keeps queued blobs across a full
         │   │               #   reconnect, dropping only their session-bound
         │   │               #   SegmentSenders. Exposes window.SenderSend
+        │   ├── changelog.js # "What's new" popup (window.changelog): open(since) renders
+        │   │               #   GET /api/changelog in a modal reusing the About modal styles
+        │   │               #   (textContent only, commit links to GitHub, EN or FR per locale).
+        │   │               #   maybeAutoOpen(version), called from index.html after
+        │   │               #   /api/config: first visit stores websend.changelogSeen
+        │   │               #   silently, a newer version opens the notes since the stored one
+        │   │               #   (skipped while window.__TOUR_ACTIVE__). Also opened by the
+        │   │               #   sidebar "What's new" action on every page
         │   ├── sidebar.js # Shared sidebar (kebab button, day/night toggle button, overlay, language selector,
-        │   │               #   connection info, logs/about actions, DEV badge, app version)
+        │   │               #   connection info, logs / what's new / about actions, DEV badge, app version)
         │   │               #   used by index/receive/send. Exposes buildSidebar(),
         │   │               #   initSidebar(), updateDevBadge() (also on window) so each
         │   │               #   page only wires once. updateDevBadge() accepts the full
@@ -688,6 +706,7 @@ the matching photo, it surfaces an error toast and gives up.
 |--------|------------------------------|--------------------------------------|-------------|-----------------|
 | GET    | `/send/:roomId`              | Pretty-URL redirect into the sender flow | None    | None            |
 | GET    | `/api/config`                | ICE server list + DEV flag + OCR / file-type config | None | None     |
+| GET    | `/api/changelog`             | Release notes, newest first (`?since=X.Y.Z` keeps only newer ones) | None | None |
 | POST   | `/api/rooms`                 | Create a room (returns ID + sender `secret` + `hostSecret`) | None (or proxy identity header when `AUTH_SCOPE=receiver`) | 30/min per client |
 | GET    | `/api/rooms/:id`             | Check room existence                 | Either secret | 120/min per client |
 | POST   | `/api/rooms/:id/offer`       | Store SDP offer                      | Host secret | 400/min per client |

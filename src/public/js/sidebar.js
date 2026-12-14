@@ -74,6 +74,10 @@ function buildSidebar({ showLogs = true } = {}) {
                 <span>📋</span>
                 <span data-i18n="menu.logs">Logs</span>
             </button>
+            <button class="sidebar-action" id="sidebar-whatsnew-btn">
+                <span>✨</span>
+                <span data-i18n="menu.whatsNew">What's new</span>
+            </button>
             <button class="sidebar-action" id="sidebar-about-btn">
                 <span>ℹ️</span>
                 <span data-i18n="menu.about">About</span>
@@ -141,6 +145,12 @@ function initSidebar() {
     document.getElementById('sidebar-logs-btn').addEventListener('click', () => {
         closeSidebar();
         if (window.openLogsPanel) window.openLogsPanel();
+    });
+
+    // What's new button: full release notes (changelog.js)
+    document.getElementById('sidebar-whatsnew-btn').addEventListener('click', () => {
+        closeSidebar();
+        if (window.changelog) changelog.open().catch(err => console.warn(err));
     });
 
     // About button — open in-page modal if it exists, otherwise navigate to /#about
