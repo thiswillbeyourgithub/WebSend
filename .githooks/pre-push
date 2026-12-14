@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pre-push hook: run Tier 1 (unit) + Tier 2 (HTTP integration) tests.
+# Pre-push hook: lint browser JS for unbound names (tools/check_js.py), then run
+# Tier 1 (unit) + Tier 2 (HTTP integration) tests.
 # Tier 3 (Playwright E2E) is intentionally skipped — too slow for pre-push.
 # Bypass with `git push --no-verify` if you must.
 #
@@ -8,6 +9,13 @@ set -e
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root/src"
+
+echo "[pre-push] Checking browser JS for unbound references..."
+py="$(command -v python || command -v python3)"
+if ! "$py" "$repo_root/tools/check_js.py"; then
+  echo "[pre-push] check_js found unbound references: push aborted." >&2
+  exit 1
+fi
 
 echo "[pre-push] Running npm test (unit + http)..."
 if ! npm test --silent; then

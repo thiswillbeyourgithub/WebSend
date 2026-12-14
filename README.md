@@ -479,7 +479,7 @@ The project uses a three-tier test suite:
 | HTTP integration | `npm run test:http` | Real `server.js` spawned per file via child_process — config, origin validation, rate limiting and client keying, live-room caps, room/ICE/SDP signaling, long-poll edge cases, room TTL expiry/refresh (load-tolerant), HTTP relay (WS + long-poll, including the relay-wide byte budget), static asset mounts, env-var propagation | ~2s |
 | End-to-end | `npm run test:e2e` | Two real browsers via Playwright (sender + receiver round-trip, OCR searchable-PDF export; the OCR spec needs `pdftotext` from poppler-utils and is skipped without it) | ~30s |
 
-Run `npm test` (= unit + HTTP) for the fast inner loop, or `npm run test:all` for everything. A pre-push git hook (in `.githooks/pre-push`, auto-wired by `npm install` via the `prepare` script) runs `npm test` before every push.
+Run `npm test` (= unit + HTTP) for the fast inner loop, or `npm run test:all` for everything. A pre-push git hook (in `.githooks/pre-push`, auto-wired by `npm install` via the `prepare` script) runs `tools/check_js.py` (flags any name a browser script uses but nothing defines, such as a variable left behind by a refactor) and then `npm test` before every push. Names shared on purpose between classic scripts are listed in `SHARED_GLOBALS` at the top of that file.
 
 Release notes: bumping `version` in `src/package.json` requires a matching `src/changelog/<version>/changelog.md` (the unit suite fails otherwise, so the pre-push hook blocks it). The format is documented at the top of `src/changelog-loader.js`: one English bullet per change, its `fr:` translation on the next line, and optionally the commit hashes in brackets.
 
