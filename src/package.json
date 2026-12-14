@@ -19,7 +19,7 @@
     "ws": "^8.23.2"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "canvas": "^3.2.3",
     "jsdom": "^31.0.1"
   }
