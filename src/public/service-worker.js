@@ -31,6 +31,8 @@ const STATIC_ASSETS = [
     '/js/changelog.js',
     '/js/error-banner.js',
     '/js/track.js',
+    '/js/tour.js',
+    '/js/tour-steps.js',
     '/js/update-check.js',
     '/js/version.js',
     '/js/i18n.js',

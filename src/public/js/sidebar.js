@@ -78,6 +78,10 @@ function buildSidebar({ showLogs = true } = {}) {
                 <span>✨</span>
                 <span data-i18n="menu.whatsNew">What's new</span>
             </button>
+            <button class="sidebar-action" id="sidebar-tour-btn">
+                <span>🧭</span>
+                <span data-i18n="menu.tour">Guided tour</span>
+            </button>
             <button class="sidebar-action" id="sidebar-about-btn">
                 <span>ℹ️</span>
                 <span data-i18n="menu.about">About</span>
@@ -151,6 +155,12 @@ function initSidebar() {
     document.getElementById('sidebar-whatsnew-btn').addEventListener('click', () => {
         closeSidebar();
         if (window.changelog) changelog.open().catch(err => console.warn(err));
+    });
+
+    // Guided tour button: replays this page's tour (tour-steps.js)
+    document.getElementById('sidebar-tour-btn').addEventListener('click', () => {
+        closeSidebar();
+        if (window.WebSendTour) window.WebSendTour.start();
     });
 
     // About button — open in-page modal if it exists, otherwise navigate to /#about

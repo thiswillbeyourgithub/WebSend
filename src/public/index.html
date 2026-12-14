@@ -12,7 +12,7 @@
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
     <link rel="apple-touch-icon" href="/icons/icon-192.png">
-    <link rel="stylesheet" href="/css/style.css" integrity="sha384-3wvDFvbkIqSau1yu6zzkB5fUJGqDidODqUXZekS76yZJdizSuECCsWKqsA93nIUk" crossorigin="anonymous">
+    <link rel="stylesheet" href="/css/style.css" integrity="sha384-2Qdk35zVMMEJcDGOjC+EbcVqQDxU9KXWTrtUW1BWnfRb5pgT5UJW22KxYkoRkwQU" crossorigin="anonymous">
     <!-- Sets data-theme before the first paint: must stay a classic sync script after the stylesheet -->
     <script src="/js/theme.js" integrity="sha384-F/pLN2DKouVTPD3ujjkKT9NjX1D72MuZKDewT4mYbBne5XcLHIUX71jneUlOob8L"></script>
     <script src="/js/error-banner.js" integrity="sha384-z5HFFVUblnxOmiKo8pXYrmB9RR04/HXX3ru0Gke+eyzN2IAK9E9bj6UTsiVnEcBA"></script>
@@ -82,6 +82,9 @@
                     <span data-i18n="about.credits.text">Built with</span> <a href="https://claude.ai/claude-code" target="_blank" rel="noopener" data-i18n="about.credits.link">Claude Code</a> <span data-i18n="about.credits.suffix">(AI-assisted development).</span>
                 </p>
                 <p>
+                    <a href="/?tour=1" data-i18n="about.tour">See the tutorial</a>
+                </p>
+                <p>
                     <a href="https://github.com/thiswillbeyourgithub/WebSend" target="_blank" rel="noopener" data-i18n="about.credits.repo">Source code on GitHub (AGPLv3)</a>
                 </p>
 
@@ -105,11 +108,13 @@
     </div>
 
     <script src="/js/eruda-loader.js" integrity="sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13"></script>
-    <script src="/js/i18n.js" integrity="sha384-fj+pS96APOEDcGhQk7cAoWHXfCPC2COy93Ap1IsI+834xHK+50j6clyfgnxGcm+P"></script>
-    <script src="/js/sidebar.js" integrity="sha384-JQAciOsgug0xlF+KKjPSPFztvoljERJt5K1s8cJcDRHcjY762gSHYw3aZ8GDIeRJ"></script>
+    <script src="/js/i18n.js" integrity="sha384-yey+euY21TcZwYpT5v1o9UncBLNvRU9a7Fv33adhhmCn5TxhsUVUpbll7mMG9Pyv"></script>
+    <script src="/js/sidebar.js" integrity="sha384-rEGm/Ie46rUUTp4fz2Q5FzUEdStptx5HUuosjylPMNn7WcK2KUgCapcQ0Wa3+3Ys"></script>
     <script src="/js/changelog.js" integrity="sha384-PTPfMghyNI8JJSn9WZeMcsPLiNN01qFTudxcANbq7vKxsLvJV8U5rRy64RJ72Idf"></script>
     <script src="/js/version.js" integrity="sha384-qtn5HdCB1VQW5FpLo9rmmNTwnxq6ERqs/4rWRqG2yZOdzMKX3/McR4PxiUzmUju3"></script>
     <script src="/js/update-check.js" data-auto-reload integrity="sha384-Hz7ohckx7ViM0g4wWOFB2n1UPWDWRsusdQvOcsWApjBaHi3vK1W8NuwbDDIKzALH"></script>
+    <script src="/js/tour.js" integrity="sha384-fj697eJv2h1sBOALMdEogZxpwR8a4JmQl87u8BfD7KbPQmL46wQ5ZP30KdkaW7AH"></script>
+    <script src="/js/tour-steps.js" integrity="sha384-nqdMWump8IH+2kxJRY52PVazj3V4QzdAFi6elayAZcKVfIzH/6wVYYZ8N/fH6gAw"></script>
     <script>
         // Initialize i18n (detect locale and apply translations), then build shared sidebar
         i18n.init();

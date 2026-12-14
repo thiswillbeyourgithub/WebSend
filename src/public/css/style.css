@@ -2050,6 +2050,47 @@ footer {
     to { opacity: 0; }
 }
 
+/* Guided tour (js/tour.js): ring + dimmed page, click shields, caption bubble.
+   Above the sidebar (2000) and modals (3000), below the error banners (10000). */
+.tour-ring {
+    position: fixed;
+    z-index: 9000;
+    pointer-events: none;
+    border: 3px solid var(--accent);
+    border-radius: 12px;
+    box-shadow: 0 0 0 200vmax rgb(0 0 0 / 0.55);
+    transition: left 0.25s ease, top 0.25s ease, width 0.25s ease, height 0.25s ease;
+}
+.tour-ring.tour-ring-empty { border-width: 0; }
+.tour-shield { position: fixed; z-index: 9001; }
+.tour-bubble {
+    position: fixed;
+    z-index: 9002;
+    width: min(360px, calc(100vw - 16px));
+    box-sizing: border-box;
+    padding: 14px 16px 12px;
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 8px 28px rgb(0 0 0 / 0.3);
+}
+.tour-text { margin: 0 0 12px; line-height: 1.45; }
+.tour-bar { display: flex; align-items: center; gap: 8px; }
+.tour-count { margin-right: auto; color: var(--muted); font-size: 0.85rem; }
+.tour-btn {
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
+}
+.tour-btn:disabled { opacity: 0.45; cursor: default; }
+.tour-next { background: var(--accent); border-color: var(--accent); color: var(--on-fill); }
+
 /* Reduced motion: no smooth scroll, slides and hover lifts become instant,
  * the toast appears without sliding. Fades are kept (opacity is not motion)
  * and so is the loading spinner (it tells the user something is running).

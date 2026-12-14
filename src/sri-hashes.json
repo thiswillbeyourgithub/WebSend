@@ -7,7 +7,7 @@
   "/js/doc-detect.js": "sha384-8bf1b0K4/JxyohAVh4L2YMH2YGQVwJB1o9CjR3IQ4tzMPxDtbUTGi3EQ+z/gisD6",
   "/js/error-banner.js": "sha384-z5HFFVUblnxOmiKo8pXYrmB9RR04/HXX3ru0Gke+eyzN2IAK9E9bj6UTsiVnEcBA",
   "/js/eruda-loader.js": "sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13",
-  "/js/i18n.js": "sha384-fj+pS96APOEDcGhQk7cAoWHXfCPC2COy93Ap1IsI+834xHK+50j6clyfgnxGcm+P",
+  "/js/i18n.js": "sha384-yey+euY21TcZwYpT5v1o9UncBLNvRU9a7Fv33adhhmCn5TxhsUVUpbll7mMG9Pyv",
   "/js/image-transforms.js": "sha384-OB4QY3CCpEJiptMsiTcPnBGnoDm2iqtD5/EoKp6OeKJD0VOsSHt4bV+9OGFGEDfI",
   "/js/jsqr.min.js": "sha384-9Q0jWoineiIq95JeIyBsNV90KKLfDsbkj29k/YFxf76a2JwkHDYkMuSbNGN6XJfV",
   "/js/logger.js": "sha384-On0d9/0CRbEtQ7SlNbgqhKHb8kBO/gbaDiUSLWn5UIVp4Rs+ioS05TSuPsi4cNUF",
@@ -29,8 +29,10 @@
   "/js/sender-connect.js": "sha384-u8x721N42pc9IFWWll2+do3IullHndjjp5QlMZMWXI/yden4IdkFIKJpv/PziURB",
   "/js/sender-gallery.js": "sha384-m5ywzA1eqOBVDeFTFz1RIDkk3wkfRye+99uTcpxf7sZ9iTbJA906VHTpm7dmteEB",
   "/js/sender-send.js": "sha384-WPecuadPaD0ccNH9Ozmogq2M260bzT9tsvofz/9cbaUekX/3WIXFmJ4/bhIp4Wrl",
-  "/js/sidebar.js": "sha384-JQAciOsgug0xlF+KKjPSPFztvoljERJt5K1s8cJcDRHcjY762gSHYw3aZ8GDIeRJ",
+  "/js/sidebar.js": "sha384-rEGm/Ie46rUUTp4fz2Q5FzUEdStptx5HUuosjylPMNn7WcK2KUgCapcQ0Wa3+3Ys",
   "/js/theme.js": "sha384-F/pLN2DKouVTPD3ujjkKT9NjX1D72MuZKDewT4mYbBne5XcLHIUX71jneUlOob8L",
+  "/js/tour-steps.js": "sha384-nqdMWump8IH+2kxJRY52PVazj3V4QzdAFi6elayAZcKVfIzH/6wVYYZ8N/fH6gAw",
+  "/js/tour.js": "sha384-fj697eJv2h1sBOALMdEogZxpwR8a4JmQl87u8BfD7KbPQmL46wQ5ZP30KdkaW7AH",
   "/js/track.js": "sha384-r2zW71/A6ENjlhNsGHEdDlKBZNslavjxPQ8KcO3pWTGsADTzJF6eYY20cjcYju0I",
   "/js/transfer-stats.js": "sha384-lu/ExktJtW6HNhT7a3EcrFnLSTRgHsnmhSyokfXeb8ZfsBAeucSXRAMLoUWNWHXg",
   "/js/transform-replay.js": "sha384-+ieBpPGhkQOBNqcpYcR477ZwZZiS4mpnwjT18Ko/Ryqwb5zN4SmbJsXNYNip/d+i",
@@ -41,5 +43,5 @@
   "/js/wake-lock.js": "sha384-EFvkQ0W+iVPn5Kd7naYcp+EFfROXvsHeQU5LwMd8vGEKYm6Ajf2BWmFsFZWDJJa7",
   "/js/webrtc.js": "sha384-HJ/v/3mG/hyisilr1BxkrF0PsJDzaCr+6P/ScK179IqegdUGh063zv0TGyhBDZhh",
   "/js/ws-transport.js": "sha384-H7HxKlRnaqe2hZc2viYROwITnrAPib1hwXV7+db73FawkRaSyUm0FhYzbnGF2QMm",
-  "/css/style.css": "sha384-3wvDFvbkIqSau1yu6zzkB5fUJGqDidODqUXZekS76yZJdizSuECCsWKqsA93nIUk"
+  "/css/style.css": "sha384-2Qdk35zVMMEJcDGOjC+EbcVqQDxU9KXWTrtUW1BWnfRb5pgT5UJW22KxYkoRkwQU"
 }

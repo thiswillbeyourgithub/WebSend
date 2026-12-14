@@ -268,6 +268,7 @@ The protections listed in [Security Features](#security-features) below address 
 - **What's new popup**: release notes in English and French (one `src/changelog/<version>/changelog.md` per release), opened from the sidebar, and automatically on the landing page after an update with only the changes since your last visit
 - **Visible errors**: unexpected errors and failed app files show up as red banners at the top of the page instead of failing silently
 - **Stale tab update**: a tab left open across a deploy notices the new version; the landing page reloads itself, the send and receive pages offer a Reload button so a running transfer is never cut
+- **Guided tour**: a short tour of the landing page, the send page and the receive page on first visit (in English or French), replayable from the sidebar, the About modal or `?tour=1`
 - **Large button UI**: designed for usability by non-technical users
 - **No heavy frameworks**: vanilla HTML5 + CSS + JavaScript only
 
