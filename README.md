@@ -266,6 +266,8 @@ The protections listed in [Security Features](#security-features) below address 
 - **Configurable file types**: `ALLOWED_FILE_TYPES` env var restricts uploads to images (`ONLY_IMAGES`), images + PDFs (`IMAGE_OR_PDF`), or anything (`ANY`, default)
 - **Custom branding**: `BRANDING` env var renames the instance across the landing page, browser tab, sidebar header and About modal, and as the default downloaded-file name prefix (default `WebSend`)
 - **What's new popup**: release notes in English and French (one `src/changelog/<version>/changelog.md` per release), opened from the sidebar, and automatically on the landing page after an update with only the changes since your last visit
+- **Visible errors**: unexpected errors and failed app files show up as red banners at the top of the page instead of failing silently
+- **Stale tab update**: a tab left open across a deploy notices the new version; the landing page reloads itself, the send and receive pages offer a Reload button so a running transfer is never cut
 - **Large button UI**: designed for usability by non-technical users
 - **No heavy frameworks**: vanilla HTML5 + CSS + JavaScript only
 

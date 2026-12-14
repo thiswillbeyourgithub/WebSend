@@ -89,3 +89,9 @@ test('integrity hash on image-transforms.js tag matches sri-hashes.json', () => 
             `${file}: integrity does not match sri-hashes.json (${expected})`);
     }
 });
+
+test('js/version.js matches package.json (run node update-sri.js after a bump)', () => {
+    const { version } = JSON.parse(readFileSync(path.join(SRC_DIR, 'package.json'), 'utf8'));
+    const body = readFileSync(path.join(PUBLIC_DIR, 'js', 'version.js'), 'utf8');
+    assert.match(body, new RegExp(`__APP_VERSION__ = '${version.replace(/\./g, '\\.')}';`));
+});
