@@ -32,9 +32,12 @@
  * between themes, never a rule. theme.js sets data-theme before first paint.
  * Each colour used with transparency also has an "R G B" triple so
  * rgb(var(--x-rgb) / a) derives the translucent variants from one source.
- * --on-fill is the text colour on a filled accent / status button: white on
- * the deep light-theme fills, near-black on the brighter dark-theme ones
- * (white on #b48bff would be 2.3:1). Camera, crop, lightbox, logs and toast
+ * The accent is NOT remapped: dark keeps the same #8a5cf0 violet as light (a
+ * paler one reads as pink at night), so --on-fill, the text on a filled
+ * accent button, is white in both themes. --on-status is the text on a
+ * filled status (ok / warn / danger / info) or muted button: white on the
+ * deep light-theme fills, near-black on the brighter dark-theme ones (white
+ * on the dark #ffc107 warn would be 1.6:1). Camera, crop, lightbox, logs and toast
  * layers sit over a photo or a black backdrop and keep fixed light-on-dark
  * colours in both themes; the QR card stays white so phones can scan it. */
 :root {
@@ -48,6 +51,7 @@
     --accent: #8a5cf0;
     --accent-rgb: 138 92 240;
     --on-fill: #ffffff;
+    --on-status: #ffffff;
     --ok: #1e7e34;
     --ok-rgb: 30 126 52;
     --danger: #c62828;
@@ -63,9 +67,7 @@
     --d-muted: #9aa2b1;
     --d-card: #1c1f26;
     --d-line: #2a2e37;
-    --d-accent: #b48bff;
-    --d-accent-rgb: 180 139 255;
-    --d-on-fill: #14161a;
+    --d-on-status: #14161a;
     --d-ok: #4caf50;
     --d-ok-rgb: 76 175 80;
     --d-danger: #ef5350;
@@ -80,7 +82,7 @@
         color-scheme: dark;
         --bg: var(--d-bg); --fg: var(--d-fg); --fg-rgb: var(--d-fg-rgb);
         --muted: var(--d-muted); --card: var(--d-card); --line: var(--d-line);
-        --accent: var(--d-accent); --accent-rgb: var(--d-accent-rgb); --on-fill: var(--d-on-fill);
+        --on-status: var(--d-on-status);
         --ok: var(--d-ok); --ok-rgb: var(--d-ok-rgb); --danger: var(--d-danger); --danger-rgb: var(--d-danger-rgb);
         --warn: var(--d-warn); --warn-rgb: var(--d-warn-rgb); --info: var(--d-info); --info-rgb: var(--d-info-rgb);
     }
@@ -89,7 +91,7 @@
     color-scheme: dark;
     --bg: var(--d-bg); --fg: var(--d-fg); --fg-rgb: var(--d-fg-rgb);
     --muted: var(--d-muted); --card: var(--d-card); --line: var(--d-line);
-    --accent: var(--d-accent); --accent-rgb: var(--d-accent-rgb); --on-fill: var(--d-on-fill);
+    --on-status: var(--d-on-status);
     --ok: var(--d-ok); --ok-rgb: var(--d-ok-rgb); --danger: var(--d-danger); --danger-rgb: var(--d-danger-rgb);
     --warn: var(--d-warn); --warn-rgb: var(--d-warn-rgb); --info: var(--d-info); --info-rgb: var(--d-info-rgb);
 }
@@ -259,25 +261,25 @@ h1 {
 
 .btn-success {
     background: var(--ok);
-    color: var(--on-fill);
+    color: var(--on-status);
     box-shadow: 0 6px 15px rgb(var(--ok-rgb) / 0.3);
 }
 
 .btn-warning {
     background: var(--warn);
-    color: var(--on-fill);
+    color: var(--on-status);
     box-shadow: 0 6px 15px rgb(var(--warn-rgb) / 0.3);
 }
 
 .btn-danger {
     background: var(--danger);
-    color: var(--on-fill);
+    color: var(--on-status);
     box-shadow: 0 6px 15px rgb(var(--danger-rgb) / 0.3);
 }
 
 .btn-info {
     background: var(--info);
-    color: var(--on-fill);
+    color: var(--on-status);
     box-shadow: 0 6px 15px rgb(var(--info-rgb) / 0.3);
 }
 
@@ -1242,7 +1244,7 @@ h1 {
 .discard-confirm-row .btn { flex: 1; }
 .discard-confirm-yes {
     background: var(--danger);
-    color: var(--on-fill);
+    color: var(--on-status);
 }
 
 .card-select-checkbox { display: none; }
