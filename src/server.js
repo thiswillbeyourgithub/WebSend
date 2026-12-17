@@ -1170,6 +1170,27 @@ function validateIceBody(body) {
 }
 
 /**
+ * Extract the session's ICE username fragment from an SDP blob
+ * ("a=ice-ufrag:abcd" line). Returns null when absent. Used to tell the
+ * current offer's trickled candidates apart from a previous offer's.
+ */
+function sdpIceUfrag(sdp) {
+    const m = /^a=ice-ufrag:(\S+)/m.exec(sdp || '');
+    return m ? m[1] : null;
+}
+
+/**
+ * ICE ufrag of a stored candidate: the explicit usernameFragment field when
+ * the browser sent one, else the "ufrag X" token Chrome and Firefox put in
+ * the candidate string. Returns null when neither is present.
+ */
+function candidateUfrag(c) {
+    if (c && typeof c.usernameFragment === 'string') return c.usernameFragment;
+    const m = / ufrag (\S+)/.exec((c && c.candidate) || '');
+    return m ? m[1] : null;
+}
+
+/**
  * Validate an SDP description body. Returns null on success or an error
  * message on failure. Strict: rejects unknown top-level fields so a malicious
  * sender cannot smuggle extra properties into the peer's RTCSessionDescription.
@@ -1205,6 +1226,30 @@ app.post('/api/rooms/:id/offer', rateLimitMiddleware('general'), requireHost, js
     const err = validateSdpBody(req.body, 'offer');
     if (err) return res.status(400).json({ error: err });
     req.room.offer = { type: req.body.type, sdp: req.body.sdp };
+    // A host re-posts an offer on the SAME room when it reconnects (receiver
+    // same-room reconnect, or a PC hosting in reverse mode). Everything the
+    // joiner produced for the PREVIOUS offer is now stale: if the old answer
+    // stayed, GET /answer would hand it straight back and the host would call
+    // setRemoteDescription with an answer that belongs to a dead peer
+    // connection (WebRTC then fails and only the relay rescues the session).
+    // So drop the answer and the answer-side ICE list.
+    req.room.answer = null;
+    req.room.iceCandidatesAnswer = [];
+    // The offer-side ICE list cannot simply be emptied: the host starts
+    // trickling candidates right after setLocalDescription, i.e. BEFORE this
+    // POST lands, so fresh candidates may already be stored. Instead drop the
+    // ones whose ICE ufrag differs from the new offer's (they belong to the
+    // old peer connection). Without this a room that reconnects ~10 times
+    // fills MAX_ICE_CANDIDATES with dead candidates and new ones get a 429.
+    // Candidates with no detectable ufrag are kept (the browser ignores
+    // mismatching ones anyway, this is only list hygiene).
+    const offerUfrag = sdpIceUfrag(req.body.sdp);
+    if (offerUfrag) {
+        req.room.iceCandidatesOffer = req.room.iceCandidatesOffer.filter((c) => {
+            const u = candidateUfrag(c);
+            return u === null || u === offerUfrag;
+        });
+    }
     console.log(`Room ${req.params.id}: offer stored`);
     debugLog('SIGNALING', `Offer stored for room ${req.params.id}`, {
         sdpLength: req.body.sdp?.length,

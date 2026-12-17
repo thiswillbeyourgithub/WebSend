@@ -765,7 +765,7 @@ the matching photo, it surfaces an error toast and gives up.
 | GET    | `/api/changelog`             | Release notes, newest first (`?since=X.Y.Z` keeps only newer ones) | None | None |
 | POST   | `/api/rooms`                 | Create a room (returns ID + sender `secret` + `hostSecret`) | None (or proxy identity header when `AUTH_SCOPE=receiver`) | 30/min per client |
 | GET    | `/api/rooms/:id`             | Check room existence                 | Either secret | 120/min per client |
-| POST   | `/api/rooms/:id/offer`       | Store SDP offer                      | Host secret | 400/min per client |
+| POST   | `/api/rooms/:id/offer`       | Store SDP offer (a re-offer on the same room clears the stale answer + answer ICE and prunes offer ICE from the previous ufrag) | Host secret | 400/min per client |
 | GET    | `/api/rooms/:id/offer`       | Retrieve SDP offer                   | Sender secret | 120/min per client |
 | POST   | `/api/rooms/:id/answer`      | Store SDP answer                     | Sender secret | 400/min per client |
 | GET    | `/api/rooms/:id/answer`      | Retrieve SDP answer (long-poll)      | Host secret | 400/min per client |

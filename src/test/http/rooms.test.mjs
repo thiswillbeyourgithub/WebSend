@@ -114,6 +114,36 @@ test('ICE candidate offer: POST then GET round-trip', async () => {
     assert.deepEqual(body.candidates[0], candidateBody);
 });
 
+// Same-room re-offer (receiver reconnect, or a PC hosting in reverse mode):
+// the previous session's answer and answer ICE must not survive, otherwise
+// GET /answer returns the stale answer immediately and the host pairs its new
+// peer connection with a dead one. Offer ICE from the old ufrag is pruned,
+// fresh candidates (new ufrag, may arrive before the offer POST) are kept.
+test('re-posting an offer clears the stale answer and prunes old-offer ICE', async () => {
+    const { roomId, secret, hostSecret } = await (await post(`${srv.baseUrl}/api/rooms`, {})).json();
+    const base = `${srv.baseUrl}/api/rooms/${roomId}`;
+    const offerSdp = (ufrag) => `v=0\r\na=ice-ufrag:${ufrag}\r\n`;
+    const cand = (ufrag) => ({ candidate: `candidate:1 1 UDP 1 10.0.0.1 5000 typ host ufrag ${ufrag}`, sdpMid: '0' });
+
+    // Session 1: offer, answer, ICE on both sides.
+    await post(`${base}/offer`, { type: 'offer', sdp: offerSdp('old') }, hostSecret);
+    await post(`${base}/ice/offer`, cand('old'), hostSecret);
+    await post(`${base}/answer`, { type: 'answer', sdp: 'v=0\r\na=answer\r\n' }, secret);
+    await post(`${base}/ice/answer`, cand('peer'), secret);
+    assert.equal((await get(`${base}/answer`, hostSecret)).status, 200);
+
+    // Session 2: the new pc trickles a candidate before its offer lands.
+    await post(`${base}/ice/offer`, cand('new'), hostSecret);
+    await post(`${base}/offer`, { type: 'offer', sdp: offerSdp('new') }, hostSecret);
+
+    // No answer yet for the new offer (204 on a non-waiting poll).
+    assert.equal((await get(`${base}/answer`, hostSecret)).status, 204);
+    const iceAnswer = await (await get(`${base}/ice/answer`, hostSecret)).json();
+    assert.deepEqual(iceAnswer.candidates, []);
+    const iceOffer = await (await get(`${base}/ice/offer`, secret)).json();
+    assert.deepEqual(iceOffer.candidates, [cand('new')]);
+});
+
 // Per-role secrets: the QR (sender) secret must not authorise the
 // receiver's routes and vice versa. Each route is tried with the WRONG
 // role's secret (expect 401, same shape as a bad secret) and then with
