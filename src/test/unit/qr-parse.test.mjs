@@ -40,8 +40,8 @@ const VALID_K = 'Zy9_-xWvUtSrQpOnMlKjIhGfEdCbA0123456789aBcD'; // 43 base64url c
 const FRAG = `${VALID_SECRET}:${VALID_K}`;
 
 test('valid same-origin URL is accepted', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`${ORIGIN}/send/ABC123#${FRAG}`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`${ORIGIN}/send/ABC123#${FRAG}`, ORIGIN);
     assert.equal(r.ok, true);
     assert.equal(r.roomId, 'ABC123');
     assert.equal(r.secret, VALID_SECRET);
@@ -49,83 +49,83 @@ test('valid same-origin URL is accepted', () => {
 });
 
 test('valid same-origin URL is uppercased', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`${ORIGIN}/send/abc123#${FRAG}`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`${ORIGIN}/send/abc123#${FRAG}`, ORIGIN);
     assert.equal(r.ok, true);
     assert.equal(r.roomId, 'ABC123');
 });
 
 test('foreign-origin URL is refused even with valid room/secret shape', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`https://attacker.example/send/ABC123#${FRAG}`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`https://attacker.example/send/ABC123#${FRAG}`, ORIGIN);
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'foreign-origin');
     assert.equal(r.foreignOrigin, 'https://attacker.example');
 });
 
 test('foreign-origin with different port is refused', () => {
-    const { parseSendInvite } = load();
+    const { parseInvite } = load();
     // Same host, different port still counts as different origin.
-    const r = parseSendInvite(`https://websend.example.org:8443/send/ABC123#${FRAG}`, ORIGIN);
+    const r = parseInvite(`https://websend.example.org:8443/send/ABC123#${FRAG}`, ORIGIN);
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'foreign-origin');
 });
 
 test('http vs https on same host is refused as foreign origin', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`http://websend.example.org/send/ABC123#${FRAG}`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`http://websend.example.org/send/ABC123#${FRAG}`, ORIGIN);
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'foreign-origin');
 });
 
 test('bare path with no scheme/host is allowed (manual entry)', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`/send/ABC123#${FRAG}`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`/send/ABC123#${FRAG}`, ORIGIN);
     assert.equal(r.ok, true);
     assert.equal(r.roomId, 'ABC123');
 });
 
 test('valid URL but missing fragment yields secret-missing', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`${ORIGIN}/send/ABC123`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`${ORIGIN}/send/ABC123`, ORIGIN);
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'secret-missing');
     assert.equal(r.roomId, 'ABC123');
 });
 
 test('unrelated text yields no-room', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite('not a websend qr at all', ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite('not a websend qr at all', ORIGIN);
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'no-room');
 });
 
 test('empty / non-string input yields no-room', () => {
-    const { parseSendInvite } = load();
-    assert.equal(parseSendInvite('', ORIGIN).reason, 'no-room');
-    assert.equal(parseSendInvite(null, ORIGIN).reason, 'no-room');
-    assert.equal(parseSendInvite(undefined, ORIGIN).reason, 'no-room');
+    const { parseInvite } = load();
+    assert.equal(parseInvite('', ORIGIN).reason, 'no-room');
+    assert.equal(parseInvite(null, ORIGIN).reason, 'no-room');
+    assert.equal(parseInvite(undefined, ORIGIN).reason, 'no-room');
 });
 
 test('secret over the length bound is rejected (no header smuggling)', () => {
-    const { parseSendInvite } = load();
+    const { parseInvite } = load();
     const oversized = 'A'.repeat(64);
-    const r = parseSendInvite(`${ORIGIN}/send/ABC123#${oversized}`, ORIGIN);
+    const r = parseInvite(`${ORIGIN}/send/ABC123#${oversized}`, ORIGIN);
     assert.equal(r.ok, false);
 });
 
 test('javascript: pseudo-URL is treated as foreign and refused', () => {
-    const { parseSendInvite } = load();
+    const { parseInvite } = load();
     // URL("javascript:...") parses; origin is "null". Either way the
     // current-origin check must reject it so we never act on a scheme
     // unrelated to https.
-    const r = parseSendInvite('javascript:alert(1)/send/ABC123#' + FRAG, ORIGIN);
+    const r = parseInvite('javascript:alert(1)/send/ABC123#' + FRAG, ORIGIN);
     assert.equal(r.ok, false);
 });
 
 test('old invite without K refused as outdated-link', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}`, ORIGIN);
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'outdated-link');
     assert.equal(r.roomId, 'ABC123');
@@ -134,27 +134,48 @@ test('old invite without K refused as outdated-link', () => {
 test('old 16-byte K (22 chars, pre-v3 receiver) refused as outdated-link', () => {
     // A receiver page from before K grew to 32 bytes: tell the user to
     // reload it rather than claiming the QR has no room.
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K.slice(0, 22)}`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K.slice(0, 22)}`, ORIGIN);
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'outdated-link');
     assert.equal(r.roomId, 'ABC123');
 });
 
 test('K with wrong length or charset is not accepted', () => {
-    const { parseSendInvite } = load();
+    const { parseInvite } = load();
     // 42 chars: too short
-    assert.equal(parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K.slice(1)}`, ORIGIN).ok, false);
+    assert.equal(parseInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K.slice(1)}`, ORIGIN).ok, false);
     // 44 chars: too long
-    assert.equal(parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K}A`, ORIGIN).ok, false);
+    assert.equal(parseInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${VALID_K}A`, ORIGIN).ok, false);
     // '+' is base64, not base64url
     const plus = VALID_K.slice(0, 42) + '+';
-    assert.equal(parseSendInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${plus}`, ORIGIN).ok, false);
+    assert.equal(parseInvite(`${ORIGIN}/send/ABC123#${VALID_SECRET}:${plus}`, ORIGIN).ok, false);
 });
 
 test('K case is preserved (it is key material, unlike the room id)', () => {
-    const { parseSendInvite } = load();
-    const r = parseSendInvite(`${ORIGIN}/send/abc123#${FRAG}`, ORIGIN);
+    const { parseInvite } = load();
+    const r = parseInvite(`${ORIGIN}/send/abc123#${FRAG}`, ORIGIN);
     assert.equal(r.roomId, 'ABC123');
     assert.equal(r.qrSecret, VALID_K);
+});
+
+// Reverse invite: a PC without camera hosts the room and shows
+// `/receive/ROOM#S:K`; the scanning phone opens receive.html as the file
+// receiver. Same SECRET / K shape, only the page differs.
+test('reverse /receive/ invite is accepted and tagged with its page', () => {
+    const { parseInvite } = load();
+    const r = parseInvite(`${ORIGIN}/receive/abc123#${FRAG}`, ORIGIN);
+    assert.equal(r.ok, true);
+    assert.equal(r.page, 'receive');
+    assert.equal(r.roomId, 'ABC123');
+    assert.equal(r.secret, VALID_SECRET);
+    assert.equal(r.qrSecret, VALID_K);
+    assert.equal(parseInvite(`${ORIGIN}/send/ABC123#${FRAG}`, ORIGIN).page, 'send');
+});
+
+test('reverse invite keeps the foreign-origin and outdated-link defenses', () => {
+    const { parseInvite } = load();
+    assert.equal(parseInvite(`https://attacker.example/receive/ABC123#${FRAG}`, ORIGIN).reason, 'foreign-origin');
+    assert.equal(parseInvite(`${ORIGIN}/receive/ABC123#${VALID_SECRET}`, ORIGIN).reason, 'outdated-link');
+    assert.equal(parseInvite(`${ORIGIN}/other/ABC123#${FRAG}`, ORIGIN).reason, 'no-room');
 });

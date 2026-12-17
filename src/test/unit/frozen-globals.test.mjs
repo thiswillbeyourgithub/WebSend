@@ -31,9 +31,9 @@ test('window.Protocol is frozen', async () => {
 test('window.QrParse is frozen', async () => {
     const win = await loadBrowserModule(path.join(pub, 'qr-parse.js'));
     assert.ok(Object.isFrozen(win.QrParse), 'QrParse must be frozen');
-    const original = win.QrParse.parseSendInvite;
-    try { win.QrParse.parseSendInvite = () => ({ ok: true, roomId: 'EVIL00', secret: 'xxxxxxxxxxxxxxxxxxxxxx' }); } catch (_) {}
-    assert.equal(win.QrParse.parseSendInvite, original);
+    const original = win.QrParse.parseInvite;
+    try { win.QrParse.parseInvite = () => ({ ok: true, roomId: 'EVIL00', secret: 'xxxxxxxxxxxxxxxxxxxxxx' }); } catch (_) {}
+    assert.equal(win.QrParse.parseInvite, original);
 });
 
 test('window.WebSendCrypto is frozen', async () => {

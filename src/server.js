@@ -1677,9 +1677,14 @@ app.post('/api/rooms/:id/relay/close', rateLimitMiddleware('general'), validateR
     res.status(204).send();
 });
 
-// Catch-all route for /send/:roomId pattern - serve send.html
-app.get('/send/:roomId', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'send.html'));
+// Invite deep links: /send/:roomId opens the sender page (normal flow, the
+// receiver hosts the room), /receive/:roomId opens the receiver page (reverse
+// flow, a PC without camera hosts the room from send.html and the scanning
+// phone receives). The room id and the #secret:K fragment are read by the
+// page itself, so the server only has to pick the right HTML file.
+app.get(['/send/:roomId', '/receive/:roomId'], (req, res) => {
+    const page = req.path.startsWith('/receive/') ? 'receive.html' : 'send.html';
+    res.sendFile(path.join(__dirname, 'public', page));
 });
 
 // Final 404 handler: keep the response body generic so a probe of

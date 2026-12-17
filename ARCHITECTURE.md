@@ -93,8 +93,8 @@ WebSend/
     │
     ├── server.js           # Express server: signaling API, ICE config, static serving,
     │                       #   serves vendored libs at /vendor/, /scribe/, /tessdata/.
-    │                       #   Also exposes GET /send/:roomId as a pretty-URL redirect
-    │                       #   for the sender flow. Startup banner prints the exact
+    │                       #   Also exposes GET /send/:roomId and /receive/:roomId (reverse
+    │                       #   invite) as pretty URLs for the invites. Startup banner prints the exact
     │                       #   STUN / TURN / TURNS URL list /api/config will hand out
     │                       #   (credentials masked) so missing TURNS_PORT is obvious
     ├── server-helpers.js   # Pure server-side helpers (origin parsing, rate-limit
@@ -453,8 +453,11 @@ WebSend/
         │   ├── qr-parse.js # Pure parsing helper for QR / pasted URLs on the
         │   │               #   sender's scan step (kept out of send.html so it can
         │   │               #   be unit-tested without WebRTC / camera deps).
-        │   │               #   QrParse.parseSendInvite(data, currentOrigin) returns
-        │   │               #   {ok,roomId,secret,qrSecret} or {ok:false,reason:...}.
+        │   │               #   QrParse.parseInvite(data, currentOrigin) returns
+        │   │               #   {ok,page,roomId,secret,qrSecret} or {ok:false,reason:...}.
+        │   │               #   page is 'send' (normal /send/ invite) or 'receive'
+        │   │               #   (reverse /receive/ invite shown by a camera-less PC;
+        │   │               #   send.html's scanner navigates to it).
         │   │               #   A link without the QR secret K (pre-v2 QR) or with a
         │   │               #   K of the wrong length (e.g. a pre-v3 16-byte K) is
         │   │               #   refused with reason 'outdated-link' and a clear
@@ -761,6 +764,7 @@ the matching photo, it surfaces an error toast and gives up.
 | Method | Path                         | Purpose                              | Auth        | Rate Limit      |
 |--------|------------------------------|--------------------------------------|-------------|-----------------|
 | GET    | `/send/:roomId`              | Pretty-URL redirect into the sender flow | None    | None            |
+| GET    | `/receive/:roomId`           | Reverse invite deep link: serves receive.html, which joins the room as file receiver | None | None |
 | GET    | `/api/config`                | ICE server list + DEV flag + OCR / file-type config | None | None     |
 | GET    | `/api/changelog`             | Release notes, newest first (`?since=X.Y.Z` keeps only newer ones) | None | None |
 | POST   | `/api/rooms`                 | Create a room (returns ID + sender `secret` + `hostSecret`) | None (or proxy identity header when `AUTH_SCOPE=receiver`) | 30/min per client |
@@ -1147,7 +1151,7 @@ The 36 numbered entries in [Security Layers](#security-layers) below are individ
     stale entries, including any cross-origin junk that pre-filter SW
     versions may have stored.
 26. **QR foreign-origin refusal**: the sender's scan / paste path runs
-    every input through `QrParse.parseSendInvite(data, currentOrigin)`
+    every input through `QrParse.parseInvite(data, currentOrigin)`
     in `js/qr-parse.js`. If the input parses as a URL whose origin is
     not `window.location.origin`, the join is refused with a clear
     user-facing toast (i18n key `send.invalidQR.foreignOrigin`). This

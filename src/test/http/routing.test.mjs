@@ -14,6 +14,13 @@ test('/send/:roomId serves send.html', async () => {
     assert.match(html, /<title>WebSend - Send Photos<\/title>/, 'Expected send.html title');
 });
 
+test('/receive/:roomId serves receive.html (reverse invite deep link)', async () => {
+    const res = await fetch(`${srv.baseUrl}/receive/ABC123`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /<title>WebSend - Receive Photos<\/title>/, 'Expected receive.html title');
+});
+
 test('/receive.html serves receive.html', async () => {
     const res = await fetch(`${srv.baseUrl}/receive.html`);
     assert.equal(res.status, 200);

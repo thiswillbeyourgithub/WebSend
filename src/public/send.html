@@ -278,7 +278,7 @@
     <script src="/js/sender-send.js" crossorigin="anonymous" integrity="sha384-WPecuadPaD0ccNH9Ozmogq2M260bzT9tsvofz/9cbaUekX/3WIXFmJ4/bhIp4Wrl"></script>
     <script src="/js/sender-connect.js" crossorigin="anonymous" integrity="sha384-kZlPk3M5auduiaQ/Hr99/c11J9MBjfn+diEx/Jo11mQ/bGp9chHddKvHeFTdUSBV"></script>
     <script src="/js/sender-camera.js" crossorigin="anonymous" integrity="sha384-2Q3ub5TXqv1ElGtk6RWFJjfWJOZd24ZJc4yWyfVn7pDh1RIlmF0J2E8n1VnwiPxw"></script>
-    <script src="/js/qr-parse.js" crossorigin="anonymous" integrity="sha384-cY4SfyiNgOoSNp8QqN3UR67ht0XPufW4tGnmNpmPww4vzInzlgsiIOjX5aYOVQJI"></script>
+    <script src="/js/qr-parse.js" crossorigin="anonymous" integrity="sha384-/jnG8ZNTSGfenaOomwWEJeMEYjO5A5odRDVNsFCdw8t8KNno3XLYaZqzoZg+5gEC"></script>
     <script src="/js/sender-gallery.js" crossorigin="anonymous" integrity="sha384-m5ywzA1eqOBVDeFTFz1RIDkk3wkfRye+99uTcpxf7sZ9iTbJA906VHTpm7dmteEB"></script>
     <script>
         // Initialize i18n first, then build the shared sidebar
@@ -376,7 +376,7 @@
         }
 
         /**
-         * Map a failed QrParse.parseSendInvite result to a user-facing
+         * Map a failed QrParse.parseInvite result to a user-facing
          * error. Shared by the page-URL path (opened from a camera app)
          * and the in-page scanner so both refuse the same invites.
          * @returns {string} i18n message
@@ -405,7 +405,7 @@
             // right away when opened from a camera QR scanner app. The
             // query string is dropped: invites are /send/ROOM#SECRET:K.
             const invite = window.location.pathname.startsWith('/send/')
-                ? QrParse.parseSendInvite(
+                ? QrParse.parseInvite(
                     window.location.origin + window.location.pathname + window.location.hash,
                     window.location.origin)
                 : null;
@@ -613,7 +613,23 @@
         async function processScannedQR(data) {
             // Never log the raw QR: its fragment carries the room secret
             // and the QR secret K, and logs are visible in the debug panel.
-            const r = QrParse.parseSendInvite(data, window.location.origin);
+            const r = QrParse.parseInvite(data, window.location.origin);
+            if (r.ok && r.page === 'receive') {
+                // Reverse invite: the QR was shown by a PC without camera
+                // that hosts the room and SENDS files, so this device must
+                // be the receiver. Hand over to receive.html, which joins
+                // the room from its own URL. The URL is rebuilt from the
+                // parsed (validated) parts rather than reusing the raw QR.
+                // Unlike a normal in-app scan this navigation does put K in
+                // browser history, exactly like opening the QR with the
+                // phone's camera app would (see the init() comment above).
+                logger.info(`Scanned reverse invite for room ${r.roomId}, opening the receive page`);
+                window.location.assign(HostConnect.buildInviteUrl({
+                    origin: window.location.origin, page: 'receive',
+                    roomId: r.roomId, joinerSecret: r.secret, qrSecret: r.qrSecret,
+                }));
+                return;
+            }
             if (r.ok) {
                 logger.info(`Scanned invite for room ${r.roomId}`);
                 showStep(stepConnecting);
