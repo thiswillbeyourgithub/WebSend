@@ -6,6 +6,20 @@
  * Pairing module), reconnect-after-disconnect, and the inbound message
  * dispatcher.
  *
+ * Two signaling roles, one pairing role:
+ *   - join(roomId, secret, K): normal flow. A receiver hosts the room and
+ *     shows a QR, this page scanned it and JOINS the room.
+ *   - host(): reverse flow, for a PC without camera. This page creates the
+ *     room itself (signaling HOST, like receive.html normally does), the
+ *     caller renders the returned invite as a QR, and a phone scans it and
+ *     opens /receive/ROOM#SECRET:K as the file receiver.
+ * In both cases this page stays the pairing 'sender' (it answers the
+ * receiver's public-key with its own share and key-confirm) and the data
+ * path is unchanged: WebRTC / relay transports are symmetric once open.
+ * Only room creation, offer/answer and the reconnect strategy differ:
+ * a host re-offers on the same room (the displayed QR stays valid), a
+ * joiner re-joins it.
+ *
  * Extracted from send.html as part of the modular refactor.
  *
  * Exposed as window.SenderConnect.
@@ -38,6 +52,12 @@
     // in this window means the peer changed: we refuse it and force a
     // fresh scan instead of silently re-pairing.
     let inReconnect = false;
+    // Reverse (host) mode: true after host(), false after join() / cleanup().
+    // hostRoom keeps the room identity a same-room re-offer needs
+    // ({ roomId, hostSecret, joinerSecret }), so the QR on screen stays
+    // valid across reconnects.
+    let hostMode = false;
+    let hostRoom = null;
 
     // -- Wired-in deps --
     let _i18n = null;
@@ -47,6 +67,8 @@
     let _onPaired = null;
     let _onShowConnecting = null;
     let _onScanRequested = null;
+    let _onInviteReady = null;
+    let _onShowInvite = null;
 
     function attach(deps) {
         _i18n = deps.i18n;
@@ -56,6 +78,30 @@
         _onPaired = deps.onPaired;
         _onShowConnecting = deps.onShowConnecting;
         _onScanRequested = deps.onScanRequested;
+        // Host mode only: onInviteReady(url) is called with the invite URL
+        // to render as a QR (it embeds K: never log it), onShowInvite() when
+        // the phone dropped and the page should show that QR again.
+        _onInviteReady = deps.onInviteReady;
+        _onShowInvite = deps.onShowInvite;
+    }
+
+    /** Status line of the current mode (the host step has its own). */
+    function statusElement() {
+        return document.getElementById(hostMode ? 'host-status' : 'connection-status');
+    }
+
+    /**
+     * Where to go after a session is refused or lost for good. A joiner
+     * goes back to scanning (it needs a fresh QR); a host re-arms the same
+     * room so the QR still on its screen keeps working, exactly like
+     * receive.html does after a failed pairing.
+     */
+    function restartAfterFailure() {
+        if (hostMode) {
+            reconnect();
+        } else if (_onScanRequested) {
+            _onScanRequested();
+        }
     }
 
     // ============ Room Joining ============
@@ -93,6 +139,10 @@
             if (_onScanRequested) _onScanRequested();
             return;
         }
+        // Scanning a QR while hosting: drop the hosted room, this page goes
+        // back to being a plain joiner (the transport role differs, so the
+        // host transport cannot be reused).
+        if (hostMode) leaveHostMode();
         // A different K for the same room means a fresh QR: start over.
         if (lastQrSecret && lastQrSecret !== qrSecret) dropPairing();
         // If we're switching to a different roomId (i.e. a brand-new pairing,
@@ -152,6 +202,105 @@
         }
     }
 
+    // ============ Reverse mode: host the room ============
+
+    /**
+     * Start reverse mode: create a brand-new room with a fresh QR secret K,
+     * publish the offer and hand the invite URL to the page for display.
+     * The phone that scans it joins as the file receiver. Also used when
+     * the server dropped the room (RoomGone): the old QR is dead anyway.
+     * The local gallery and send queue are kept: they hold this device's
+     * own files, not data received from a peer.
+     */
+    async function host() {
+        _logger.info('Hosting a room (reverse mode): the phone will receive');
+        if (rtc) {
+            try { rtc.close(); } catch (_) {}
+            rtc = null;
+        }
+        hostMode = true;
+        hostRoom = null;
+        keyPair = await window.WebSendCrypto.generateKeyPair();
+        lastQrSecret = window.WebSendCrypto.generateQrSecret();
+        dropPairing();
+        pendingReady = false;
+        inReconnect = false;
+        if (window.SenderSend) window.SenderSend.resetForReconnect();
+        try {
+            await openHostedRoom();
+        } catch (e) {
+            _logger.error('Could not create the room: ' + e.message);
+            const statusEl = statusElement();
+            statusEl.textContent = _i18n.t('send.failed') + ': ' + e.message;
+            statusEl.className = 'status status-error';
+            return;
+        }
+        const cfg = window.__wsConfig || {};
+        // When AUTH_SCOPE=receiver only room creation is gated (this PC);
+        // the phone must open the OPEN origin, like the normal QR does.
+        const origin = cfg.senderOrigin || window.location.origin;
+        const url = window.HostConnect.buildInviteUrl({
+            origin, page: 'receive', roomId: hostRoom.roomId,
+            joinerSecret: hostRoom.joinerSecret, qrSecret: lastQrSecret,
+        });
+        // Never log the fragment (room secret + K).
+        _logger.info(`Invite URL: ${origin}/receive/${hostRoom.roomId}#<redacted>`);
+        if (_onInviteReady) await _onInviteReady(url);
+    }
+
+    /**
+     * Create the host transport, publish an offer (new room when `reuse`
+     * is null, same room otherwise) and wait for the phone in background.
+     * Pairing is created before the offer so a fast phone cannot reach us
+     * before we can answer its public-key.
+     */
+    async function openHostedRoom(reuse = null) {
+        rtc = window.Transport.createForReceiver();
+        await rtc.init();
+        wireRtcCallbacks();
+        ensurePairing();
+        const joinerSecret = await window.HostConnect.publishOffer(rtc, reuse);
+        hostRoom = { roomId: rtc.roomId, hostSecret: rtc.roomSecret, joinerSecret };
+        lastRoomId = hostRoom.roomId;
+        lastSecret = joinerSecret;
+        const statusEl = statusElement();
+        statusEl.textContent = _i18n.t('send.host.waiting');
+        statusEl.className = 'status status-waiting';
+        window.wakeLockMgr.desired = true;
+        await window.wakeLockMgr.acquire();
+        const hostedRtc = rtc;
+        window.HostConnect.awaitJoiner(rtc, {
+            logger: _logger,
+            // The room expired before the phone came back: the QR is dead,
+            // show a new one (guarded so a superseded transport is ignored).
+            onRoomGone: () => { if (rtc === hostedRtc && hostMode) host(); },
+            onError: () => {
+                if (rtc !== hostedRtc) return;
+                const el = statusElement();
+                el.textContent = _i18n.t('send.failed');
+                el.className = 'status status-error';
+            },
+        });
+    }
+
+    /** Leave reverse mode (the user scanned a QR instead). */
+    function leaveHostMode() {
+        _logger.info('Leaving host mode');
+        if (rtc) {
+            try { rtc.close(); } catch (_) {}
+            rtc = null;
+        }
+        hostMode = false;
+        hostRoom = null;
+        keyPair = null;
+        dropPairing();
+        pendingReady = false;
+        inReconnect = false;
+        lastRoomId = null;
+        lastSecret = null;
+        lastQrSecret = null;
+    }
+
     function wireRtcCallbacks() {
         rtc.onConnected = onConnected;
         rtc.onDisconnected = onDisconnected;
@@ -190,7 +339,7 @@
     }
 
     function onStateChange(state) {
-        const statusEl = document.getElementById('connection-status');
+        const statusEl = statusElement();
         if (state === 'connecting') {
             statusEl.textContent = _i18n.t('send.establishing');
             statusEl.className = 'status status-info';
@@ -206,6 +355,13 @@
             statusEl.textContent = detail;
             statusEl.className = 'status status-error';
             statusEl.classList.add('status-pre-line');
+            if (hostMode) {
+                // No scan step to go back to: re-offer on the same room so
+                // the phone can retry with the QR already on screen.
+                if (_onShowInvite) _onShowInvite();
+                reconnect();
+                return;
+            }
             if (!document.getElementById('error-retry-btn')) {
                 const retryBtn = document.createElement('button');
                 retryBtn.id = 'error-retry-btn';
@@ -230,6 +386,16 @@
     function onDisconnected() {
         _logger.warn('Disconnected from receiver');
         window.wakeLockMgr.release();
+        if (hostMode) {
+            // The phone left (closed the tab, lost network...). Like
+            // receive.html, re-offer on the same room right away and show
+            // the same QR again: the phone's page re-joins on its own, or
+            // the user re-scans. The send queue survives the re-pairing.
+            _showToast(_i18n.t('send.host.phoneDisconnected'), { duration: 5000 });
+            if (_onShowInvite) _onShowInvite();
+            reconnect();
+            return;
+        }
         _showToast(_i18n.t('send.disconnectedHint'), { duration: 0 });
     }
 
@@ -239,7 +405,7 @@
     function onReconnecting(attempt) {
         inReconnect = true;
         _logger.warn(`Relay reconnect attempt ${attempt}`);
-        const statusEl = document.getElementById('connection-status');
+        const statusEl = statusElement();
         if (statusEl) {
             statusEl.textContent = _i18n.t('send.reconnecting') +
                 (attempt > 1 ? ` (${attempt})` : '');
@@ -249,7 +415,7 @@
 
     function onReconnected() {
         _logger.success('Relay reconnected; awaiting peer re-handshake');
-        const statusEl = document.getElementById('connection-status');
+        const statusEl = statusElement();
         if (statusEl) {
             statusEl.textContent = _i18n.t('send.connected');
             statusEl.className = 'status status-connected';
@@ -261,7 +427,12 @@
 
     // ============ Reconnect ============
 
+    // Re-entrancy guard for the host re-offer: onDisconnected, a 'failed'
+    // state and visibilitychange can all fire for the same drop.
+    let hostReconnecting = false;
+
     async function reconnect() {
+        if (hostMode) return reconnectHost();
         if (!lastRoomId || !lastSecret || !lastQrSecret) {
             _logger.warn('reconnect() called with no stored room — ignoring');
             return;
@@ -292,6 +463,37 @@
         await join(lastRoomId, lastSecret, lastQrSecret);
     }
 
+    /**
+     * Host-mode reconnect: fresh transport and key pair, same room, same
+     * secrets, same K, so the QR on screen keeps working. The phone proves
+     * K again through a fresh key-confirm before anything is sent.
+     */
+    async function reconnectHost() {
+        if (hostReconnecting) return;
+        if (!hostRoom) return host();
+        hostReconnecting = true;
+        try {
+            _logger.info('Re-offering on the same room (host mode)');
+            if (rtc) {
+                try { rtc.close(); } catch (_) {}
+                rtc = null;
+            }
+            keyPair = await window.WebSendCrypto.generateKeyPair();
+            dropPairing();
+            pendingReady = false;
+            inReconnect = false;
+            window.SenderSend.resetForReconnect();
+            await openHostedRoom(hostRoom);
+        } catch (e) {
+            _logger.error('Host re-offer failed: ' + e.message);
+            const statusEl = statusElement();
+            statusEl.textContent = _i18n.t('send.failed') + ': ' + e.message;
+            statusEl.className = 'status status-error';
+        } finally {
+            hostReconnecting = false;
+        }
+    }
+
     // ============ Key exchange + key-confirm ============
 
     async function handlePublicKey(msg) {
@@ -314,7 +516,7 @@
             _showToast(_i18n.t('send.peerChangedOnReconnect'), { type: 'error', duration: 0 });
             dropPairing();
             inReconnect = false;
-            if (_onScanRequested) _onScanRequested();
+            restartAfterFailure();
             return;
         }
 
@@ -381,7 +583,7 @@
             try { rtc.close(); } catch (_) {}
             rtc = null;
         }
-        if (_onScanRequested) _onScanRequested();
+        restartAfterFailure();
     }
 
     function handleReady() {
@@ -495,6 +697,8 @@
         lastRoomId = null;
         lastSecret = null;
         lastQrSecret = null;
+        hostMode = false;
+        hostRoom = null;
         if (window.Gallery && typeof window.Gallery.shredLocal === 'function') {
             try { window.Gallery.shredLocal(); } catch (_) {}
         }
@@ -517,6 +721,8 @@
         attach,
         init,
         join,
+        host,
+        isHosting: () => hostMode,
         reconnect,
         cleanup,
         getRtc: () => rtc,

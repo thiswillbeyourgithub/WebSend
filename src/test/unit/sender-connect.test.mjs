@@ -32,6 +32,7 @@ function setup() {
     const dom = new JSDOM(
         '<!doctype html><html><body>' +
         '<div id="connection-status"></div>' +
+        '<div id="host-status"></div>' +
         '<div id="step-connecting"></div>' +
         '</body></html>',
         { runScripts: 'outside-only', url: 'http://localhost/' }
@@ -48,9 +49,19 @@ function setup() {
         constructor() { this.iceServers = []; this.sent = []; this.closed = false; }
         async init() {}
         async joinRoom() {}
+        // Host-role surface (reverse mode). Records every offer so tests
+        // can tell a brand-new room from a same-room re-offer.
+        async createRoom() {
+            this.roomId = 'HOST01';
+            this.roomSecret = 'host-secret';
+            return { roomId: this.roomId, secret: 'joiner-secret' };
+        }
+        async createOfferAndStore() { win.__offers.push({ roomId: this.roomId, roomSecret: this.roomSecret }); }
+        waitForAnswer() { return new Promise(() => {}); }
         sendMessage(m) { this.sent.push(m); return true; }
         close() { this.closed = true; }
     };
+    win.__offers = [];
     win.Transport = {
         createForSender: () => new win.WebSendRTC(),
         createForReceiver: () => new win.WebSendRTC(),
@@ -75,6 +86,8 @@ function setup() {
     let readyToCaptureCalled = 0;
     let pairedCalled = 0;
     let scanRequested = 0;
+    const invites = [];
+    let inviteShown = 0;
 
     for (const src of sources) new win.Function(src).call(win);
     live.push(() => win.SenderConnect.cleanup());
@@ -92,6 +105,8 @@ function setup() {
         onPaired: () => { pairedCalled++; },
         onShowConnecting: () => {},
         onScanRequested: () => { scanRequested++; },
+        onInviteReady: (url) => { invites.push(url); },
+        onShowInvite: () => { inviteShown++; },
     });
 
     return {
@@ -101,6 +116,8 @@ function setup() {
         getReadyToCaptureCalled: () => readyToCaptureCalled,
         getPairedCalled: () => pairedCalled,
         getScanRequested: () => scanRequested,
+        invites,
+        getInviteShown: () => inviteShown,
     };
 }
 
@@ -335,4 +352,71 @@ test('reconnect() preserves the send queue via resetForReconnect instead of clea
     await win.SenderConnect.reconnect();
     assert.equal(resets, 1, 'resetForReconnect must run so queued blobs re-key with the new session');
     assert.equal(clears, 0, 'files picked while the transport was down must not be wiped');
+});
+
+// ============ Reverse (host) mode ============
+
+test('host() creates a room and hands over a /receive/ invite without logging K', async () => {
+    const ctx = setup();
+    await ctx.win.SenderConnect.init();
+    await ctx.win.SenderConnect.host();
+    assert.equal(ctx.win.SenderConnect.isHosting(), true);
+    assert.equal(ctx.invites.length, 1);
+    const m = /^http:\/\/localhost\/receive\/HOST01#joiner-secret:(.+)$/.exec(ctx.invites[0]);
+    assert.ok(m, 'invite points the phone at the receive page of the hosted room');
+    const K = m[1];
+    assert.deepEqual(ctx.win.__offers, [{ roomId: 'HOST01', roomSecret: 'host-secret' }]);
+    const allLogs = Object.values(ctx.logs).flat().join('\n');
+    assert.ok(!allLogs.includes(K), 'K never reaches the logs');
+    assert.ok(!allLogs.includes('joiner-secret'), 'room secret never reaches the logs');
+    assert.equal(ctx.win.document.getElementById('host-status').textContent, 'send.host.waiting');
+});
+
+test('host mode: the phone (pairing receiver) binds with the K from the invite', async () => {
+    const ctx = setup();
+    await ctx.win.SenderConnect.init();
+    await ctx.win.SenderConnect.host();
+    const K = ctx.invites[0].split(':').pop();
+    const phone = await makeReceiver(ctx.win, K);
+    const rtc = ctx.win.SenderConnect.getRtc();
+    await rtc.onMessage(phone.publicKeyMsg);
+    const accepted = await phone.pairing.acceptPeerKey(lastOfType(rtc, 'sender-public-key'));
+    assert.equal(accepted.status, 'derived');
+    const phoneSide = await phone.pairing.handleKeyConfirm(lastOfType(rtc, 'key-confirm'));
+    assert.equal(phoneSide.status, 'bound', 'phone opens the PC confirm');
+    await rtc.onMessage(accepted.confirmMsg);
+    assert.equal(ctx.win.SenderConnect.isVerified(), true);
+    // The phone's page sends `ready` once bound, which opens the file picker.
+    await rtc.onMessage({ type: 'ready', protocolVersion: ctx.win.Protocol.VERSION });
+    assert.equal(ctx.getReadyToCaptureCalled(), 1);
+});
+
+test('host mode: a phone disconnect re-offers on the SAME room and shows the QR again', async () => {
+    const ctx = setup();
+    await ctx.win.SenderConnect.init();
+    await ctx.win.SenderConnect.host();
+    const first = ctx.win.SenderConnect.getRtc();
+    first.onDisconnected();
+    // reconnectHost awaits a key pair generation before re-offering.
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(first.closed, 'old transport closed');
+    const second = ctx.win.SenderConnect.getRtc();
+    assert.notEqual(second, first, 'fresh transport');
+    assert.deepEqual(ctx.win.__offers.at(-1), { roomId: 'HOST01', roomSecret: 'host-secret' },
+        'same room and host secret, so the displayed QR stays valid');
+    assert.equal(ctx.win.__offers.length, 2);
+    assert.equal(ctx.invites.length, 1, 'no new QR needed');
+    assert.equal(ctx.getInviteShown(), 1, 'host step shown again');
+    assert.equal(ctx.getScanRequested(), 0, 'never sent to the scan step');
+});
+
+test('join() after host() leaves host mode', async () => {
+    const ctx = setup();
+    await ctx.win.SenderConnect.init();
+    await ctx.win.SenderConnect.host();
+    const hosted = ctx.win.SenderConnect.getRtc();
+    await ctx.win.SenderConnect.join('ROOM01', 'secret', ctx.win.WebSendCrypto.generateQrSecret());
+    assert.equal(ctx.win.SenderConnect.isHosting(), false);
+    assert.ok(hosted.closed, 'hosted transport closed');
+    assert.notEqual(ctx.win.SenderConnect.getRtc(), hosted);
 });

@@ -135,6 +135,11 @@ WebSend/
         │                   #   PDF generation, export modal (ZIP/PDF/B&W/OCR)
         ├── send.html       # Sender flow: QR scanning (jsQR), room joining, key exchange,
         │                   #   camera capture or file picker, encryption, chunked sending.
+        │                   #   Reverse mode (#host-mode-btn, step-host): a PC without
+        │                   #   camera hosts the room and shows a /receive/ QR
+        │                   #   (qrcode.min.js) that the phone scans to RECEIVE; hidden
+        │                   #   on the open host of a split-auth deploy (room creation
+        │                   #   is gated there).
         │                   #   Scrubs the invite fragment (#SECRET:K) from the address bar
         │                   #   as soon as it is parsed (screen / share / bookmark hygiene;
         │                   #   it cannot erase the history entry, see Security §4)
@@ -435,7 +440,14 @@ WebSend/
         │   │               #   the stale back-to-scan retry button, restores the
         │   │               #   capture step if the UI was stuck on step-connecting,
         │   │               #   and kicks SenderSend.drain(); reconnect() preserves
-        │   │               #   the send queue via SenderSend.resetForReconnect()
+        │   │               #   the send queue via SenderSend.resetForReconnect().
+        │   │               #   host() is reverse mode: same pairing role ('sender'),
+        │   │               #   but this page is the signaling HOST (createForReceiver
+        │   │               #   + HostConnect.publishOffer). The invite URL goes to
+        │   │               #   deps.onInviteReady; on a phone drop or failure it
+        │   │               #   re-offers on the SAME room with the same K (QR stays
+        │   │               #   valid) and calls deps.onShowInvite instead of sending
+        │   │               #   the user back to scanning; join() leaves host mode
         │   ├── sender-camera.js # Sender camera concerns: QR scanner, photo-capture
         │   │               #   camera, flash/torch + ImageCapture fallback, live
         │   │               #   document-corner detection overlay, pinch-to-zoom,

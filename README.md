@@ -60,6 +60,8 @@ This project was developed with AI assistance ([Claude Code](https://claude.ai/c
 5. **Sender** takes or selects photos, which are encrypted and sent directly
 6. **Receiver** decrypts, previews, optionally crops/rotates/binarizes, and downloads the photos -- individually, as a ZIP, or as a single PDF (plain or searchable via OCR). Photos are auto-grouped into "collections" (one per sender batch). The sender side also exposes a Genius-Scan-like gallery (rotate, flip, B&W, perspective crop, drag-and-drop reorder) before the photos are sent, and auto-crops captured documents when edge detection is on
 
+**Reverse mode (computer without camera).** The usual flow needs the phone to scan the computer's QR code. To send a PDF or any file from a computer that has no camera to a phone, open **Send** on the computer and click "No camera? Show a QR code for the phone to scan". The computer then shows a QR code (`/receive/<room>#...`), the phone scans it (with its camera app or WebSend's in-app scanner) and opens as the **receiver**: the computer sends, the phone receives, previews and edits the files exactly as a normal receiver does. Pairing, key-confirm and encryption are unchanged; only which device creates the room is swapped. With `AUTH_SCOPE=receiver` the computer must use the gated (SSO) host because it creates the room, and the phone uses the open host. This feature was added with assistance from [Claude Code](https://claude.ai/claude-code).
+
 ## Threat Model
 
 The protections listed in [Security Features](#security-features) below address a specific set of adversaries and attacks. This section states that set explicitly so a reader can quickly tell what WebSend protects against and what it does not.
@@ -305,6 +307,8 @@ SENDER   ──▶ open host (no SSO) ──────────────
 - Route the **sender** (open) hostname to `127.0.0.1:7395` (websend) and, on that host, **(a)** return `403` for `POST /api/rooms` (senders never create rooms), and **(b)** strip any client-supplied `AUTH_IDENTITY_HEADER`.
 - On **both** hostnames, never let a client set the identity header; only oauth2-proxy may. The `auth-split` proxy injects `X-Forwarded-User` into the upstream request via `pass-user-headers` (on by default), so no extra flag is needed. (Do **not** rely on `--set-xauthrequest`/`OAUTH2_PROXY_SET_XAUTHREQUEST`: it only sets `X-Auth-Request-*` on the *response*, for nginx `auth_request` subrequest mode, never on this upstream request, so the gate would 401 every call.)
 - Set `SENDER_PUBLIC_ORIGIN` to the open hostname's origin and add it to `ALLOWED_ORIGINS`. The receiver's QR/invite link is built against it (so the sender lands on the open host, not the SSO login), and the server aborts at boot if it is missing or not whitelisted. The link stays same-origin from the sender's perspective, so the QR phishing defense is unaffected.
+
+In [reverse mode](#how-it-works) the roles follow room creation, not data direction: the computer that shows the QR creates the room, so it logs in on the gated host, and the phone that receives the files opens `/receive/<room>` on the open host (the open host must therefore serve `/receive/*` too). The open host hides the reverse-mode button on the send page.
 
 On the open sender host the landing page hides the **Receive** button (receiving needs the SSO gate, so it would only lead to a 403) and offers **Send** only. The gated host still shows both. This is cosmetic; the `POST /api/rooms` gate above is the real control.
 

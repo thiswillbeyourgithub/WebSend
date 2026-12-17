@@ -18,6 +18,8 @@
     <script src="/js/error-banner.js" integrity="sha384-z5HFFVUblnxOmiKo8pXYrmB9RR04/HXX3ru0Gke+eyzN2IAK9E9bj6UTsiVnEcBA"></script>
     <script src="/js/track.js" integrity="sha384-r2zW71/A6ENjlhNsGHEdDlKBZNslavjxPQ8KcO3pWTGsADTzJF6eYY20cjcYju0I"></script>
     <!-- QR Scanner library - lightweight (local copy to avoid CDN issues) -->
+    <!-- qrcode.min.js renders the reverse-mode invite QR (step-host). -->
+    <script src="/js/qrcode.min.js" crossorigin="anonymous" integrity="sha384-Pn4WGPRlfGBG35GuO+TYy1tN3eSEkvKVftH5UIkP3YyEgd5aA8fpE3V2nhNKVEs3"></script>
     <script src="/js/jsqr.min.js" integrity="sha384-9Q0jWoineiIq95JeIyBsNV90KKLfDsbkj29k/YFxf76a2JwkHDYkMuSbNGN6XJfV" crossorigin="anonymous"></script>
 </head>
 <body>
@@ -61,6 +63,26 @@
                         Go
                     </button>
                 </div>
+            </div>
+
+            <!-- Reverse mode entry point: a PC without camera cannot scan
+                 the phone's QR, so it shows its own QR instead and the
+                 phone that scans it becomes the receiver (step-host). -->
+            <button class="btn btn-action btn-secondary" id="host-mode-btn">
+                <span class="btn-icon">🔁</span>
+                <span data-i18n="send.host.start">No camera? Show a QR code for the phone to scan</span>
+            </button>
+        </div>
+
+        <!-- Step 1b (reverse mode): this device hosts the room and shows a
+             QR. The phone scans it, opens /receive/<room> and receives the
+             files sent from here. Re-shown on every phone disconnect while
+             the same room is re-offered (SenderConnect.reconnect). -->
+        <div id="step-host" class="hidden">
+            <p class="subtitle" data-i18n="send.host.subtitle">Scan this QR code with the phone that should receive the files</p>
+            <div class="qr-container" id="host-qr-container"></div>
+            <div class="status status-waiting" id="host-status" data-i18n="send.host.waiting">
+                Waiting for the phone...
             </div>
         </div>
 
@@ -251,7 +273,7 @@
 
     <script src="/js/doc-detect.js" integrity="sha384-8bf1b0K4/JxyohAVh4L2YMH2YGQVwJB1o9CjR3IQ4tzMPxDtbUTGi3EQ+z/gisD6" crossorigin="anonymous"></script>
     <script src="/js/eruda-loader.js" integrity="sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13"></script>
-    <script src="/js/i18n.js" integrity="sha384-yey+euY21TcZwYpT5v1o9UncBLNvRU9a7Fv33adhhmCn5TxhsUVUpbll7mMG9Pyv"></script>
+    <script src="/js/i18n.js" integrity="sha384-ugs2AF+Ss6vaohvLXnQn4bRTBAiBPRB4UPqlh0I9nHUzmO8mpfaF27+fKpCFUNc/"></script>
     <script src="/js/logger.js" integrity="sha384-On0d9/0CRbEtQ7SlNbgqhKHb8kBO/gbaDiUSLWn5UIVp4Rs+ioS05TSuPsi4cNUF"></script>
     <script src="/js/sidebar.js" integrity="sha384-rEGm/Ie46rUUTp4fz2Q5FzUEdStptx5HUuosjylPMNn7WcK2KUgCapcQ0Wa3+3Ys"></script>
     <script src="/js/changelog.js" integrity="sha384-PTPfMghyNI8JJSn9WZeMcsPLiNN01qFTudxcANbq7vKxsLvJV8U5rRy64RJ72Idf"></script>
@@ -276,7 +298,7 @@
     <script src="/js/peer-ui.js" crossorigin="anonymous" integrity="sha384-DACjoPt0PCp5I8nkvvnuOEWWdv1dvvWc6YIBgm6cn3E+3eaRwQ/XtGx1f2B1o/P7"></script>
     <script src="/js/host-connect.js" crossorigin="anonymous" integrity="sha384-+sp2JcN4eynW6rXMa0VV1JTZRj6etQZVt8FsiuT3Wz+OjpDRpzXymN+FlhEfS3eq"></script>
     <script src="/js/sender-send.js" crossorigin="anonymous" integrity="sha384-WPecuadPaD0ccNH9Ozmogq2M260bzT9tsvofz/9cbaUekX/3WIXFmJ4/bhIp4Wrl"></script>
-    <script src="/js/sender-connect.js" crossorigin="anonymous" integrity="sha384-kZlPk3M5auduiaQ/Hr99/c11J9MBjfn+diEx/Jo11mQ/bGp9chHddKvHeFTdUSBV"></script>
+    <script src="/js/sender-connect.js" crossorigin="anonymous" integrity="sha384-+E+xZdZ2mnaNwboT7YeUJbX0SrT2vDiomFlWqj+4ej3RdtNZaO2rLaiKPMf/0/BJ"></script>
     <script src="/js/sender-camera.js" crossorigin="anonymous" integrity="sha384-2Q3ub5TXqv1ElGtk6RWFJjfWJOZd24ZJc4yWyfVn7pDh1RIlmF0J2E8n1VnwiPxw"></script>
     <script src="/js/qr-parse.js" crossorigin="anonymous" integrity="sha384-/jnG8ZNTSGfenaOomwWEJeMEYjO5A5odRDVNsFCdw8t8KNno3XLYaZqzoZg+5gEC"></script>
     <script src="/js/sender-gallery.js" crossorigin="anonymous" integrity="sha384-m5ywzA1eqOBVDeFTFz1RIDkk3wkfRye+99uTcpxf7sZ9iTbJA906VHTpm7dmteEB"></script>
@@ -357,6 +379,7 @@
 
         // UI Elements
         const stepScan = document.getElementById('step-scan');
+        const stepHost = document.getElementById('step-host');
         const stepConnecting = document.getElementById('step-connecting');
         const stepChoose = document.getElementById('step-choose');
         const stepCamera = document.getElementById('step-camera');
@@ -365,11 +388,11 @@
 
         /**
          * Show a specific step div and hide all others.
-         * The send page is a linear wizard: scan -> connecting (key exchange + key-confirm) -> choose -> camera/file -> preview -> sent.
+         * The send page is a linear wizard: scan (or host, in reverse mode) -> connecting (key exchange + key-confirm) -> choose -> camera/file -> preview -> sent.
          * @param {HTMLElement} step - The step container element to display
          */
         function showStep(step) {
-            [stepScan, stepConnecting, stepChoose, stepCamera, stepPreview, stepSent].forEach(s => {
+            [stepScan, stepHost, stepConnecting, stepChoose, stepCamera, stepPreview, stepSent].forEach(s => {
                 s.classList.add('hidden');
             });
             step.classList.remove('hidden');
@@ -466,6 +489,14 @@
                     fileInput.removeAttribute('accept');
                     if (dirInput) dirInput.removeAttribute('accept');
                 }
+                // Split auth (AUTH_SCOPE=receiver): reverse mode makes this
+                // page CREATE the room, which the open sender host refuses
+                // (403, no SSO identity). Hide the entry point there, as
+                // index.html hides its Receive button; on the gated host it
+                // stays available.
+                if (config.senderOrigin && window.location.origin === config.senderOrigin) {
+                    document.getElementById('host-mode-btn').remove();
+                }
                 // Update button labels if non-image files allowed
                 if (aft !== 'ONLY_IMAGES') {
                     const chooseBtn = document.getElementById('use-file-btn');
@@ -493,6 +524,12 @@
                 },
                 onShowConnecting: () => showStep(stepConnecting),
                 onScanRequested: () => showStep(stepScan),
+                // Reverse mode (SenderConnect.host): render the invite QR
+                // into step-host, and bring step-host back whenever the
+                // phone drops so the same QR can be scanned again.
+                onInviteReady: (url) => HostConnect.renderInvite(
+                    document.getElementById('host-qr-container'), url, { i18n, logger }),
+                onShowInvite: () => showStep(stepHost),
             });
             await SenderConnect.init();
 
@@ -548,6 +585,12 @@
             });
             document.getElementById('manual-url-input').addEventListener('keydown', (e) => {
                 if (e.key === 'Enter') document.getElementById('manual-url-btn').click();
+            });
+            // Optional chaining: the button is removed on the open host of a split-auth deploy.
+            document.getElementById('host-mode-btn')?.addEventListener('click', () => {
+                trackEvent('host-mode');
+                showStep(stepHost);
+                SenderConnect.host();
             });
             document.getElementById('use-camera-btn').addEventListener('click', async () => {
                 showStep(stepCamera);
