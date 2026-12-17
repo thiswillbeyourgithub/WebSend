@@ -64,6 +64,40 @@
         setupDetectButton();
     }
 
+    // ============ Camera presence ============
+
+    /**
+     * Best-effort "does this device have a camera at all?" probe, used by
+     * send.html to promote reverse mode (show a QR instead of scanning one)
+     * on a camera-less PC.
+     *
+     * enumerateDevices() works without a camera permission: before
+     * getUserMedia is granted the browser hides labels and ids but still
+     * lists one entry per device kind present, e.g. a laptop with a webcam
+     * gives [{kind:'audioinput',label:''}, {kind:'videoinput',label:''}],
+     * a desktop tower without one gives no 'videoinput' entry at all.
+     *
+     * Returns false only when we positively know scanning cannot work:
+     * no mediaDevices API (insecure context, very old browser, where
+     * getUserMedia is missing too) or no 'videoinput' listed. Any error
+     * returns true so a flaky probe never hides the default scan flow;
+     * the scan button stays usable in every case, this only changes
+     * which button is emphasised.
+     * @returns {Promise<boolean>}
+     */
+    async function hasCamera() {
+        const md = navigator.mediaDevices;
+        if (!md || typeof md.enumerateDevices !== 'function') return false;
+        try {
+            const devices = await md.enumerateDevices();
+            return devices.some(d => d.kind === 'videoinput');
+        } catch (e) {
+            // Optional: hasCamera() may run before attach() wired a logger.
+            if (_logger) _logger.warn('enumerateDevices failed, assuming a camera: ' + e.message);
+            return true;
+        }
+    }
+
     // ============ QR Scanner ============
 
     async function startScanner(opts) {
@@ -538,6 +572,7 @@
 
     window.SenderCamera = {
         attach,
+        hasCamera,
         startScanner,
         stopScanner,
         startCapture,

@@ -134,3 +134,38 @@ test('capturePhoto: shutter flash is applied immediately, before the encode', as
     await runToIdle(rafQueue);
     await p;
 });
+
+// ---- hasCamera(): drives send.html's reverse-mode promotion ----
+
+/** Install a fake navigator.mediaDevices (undefined = API missing). */
+function withMediaDevices(win, md) {
+    Object.defineProperty(win.navigator, 'mediaDevices', { value: md, configurable: true });
+}
+
+test('hasCamera: true when a videoinput is listed', async () => {
+    const { win } = loadCamera();
+    withMediaDevices(win, { enumerateDevices: async () => [
+        { kind: 'audioinput', label: '' }, { kind: 'videoinput', label: '' },
+    ] });
+    assert.equal(await win.SenderCamera.hasCamera(), true);
+});
+
+test('hasCamera: false on a camera-less PC (no videoinput)', async () => {
+    const { win } = loadCamera();
+    withMediaDevices(win, { enumerateDevices: async () => [
+        { kind: 'audioinput', label: '' }, { kind: 'audiooutput', label: '' },
+    ] });
+    assert.equal(await win.SenderCamera.hasCamera(), false);
+});
+
+test('hasCamera: false when the mediaDevices API is missing (insecure context)', async () => {
+    const { win } = loadCamera();
+    withMediaDevices(win, undefined);
+    assert.equal(await win.SenderCamera.hasCamera(), false);
+});
+
+test('hasCamera: a failing probe assumes a camera so the scan flow stays default', async () => {
+    const { win } = loadCamera();
+    withMediaDevices(win, { enumerateDevices: async () => { throw new Error('boom'); } });
+    assert.equal(await win.SenderCamera.hasCamera(), true);
+});

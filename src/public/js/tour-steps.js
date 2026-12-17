@@ -49,6 +49,9 @@
         send: [
             { id: 'scan', target: '#start-scan-btn', text: () => t('tour.send.scan') },
             { id: 'paste', target: '.link-paste-wrapper', text: () => t('tour.send.paste') },
+            // Reverse mode. Skipped by the tour engine where the button is
+            // removed (open sender host of a split-auth deploy).
+            { id: 'host', target: '#host-mode-btn', text: () => t('tour.send.host') },
             { id: 'after', text: () => t('tour.send.after') },
         ],
         receive: [
