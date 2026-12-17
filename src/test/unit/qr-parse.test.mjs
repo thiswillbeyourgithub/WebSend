@@ -179,3 +179,57 @@ test('reverse invite keeps the foreign-origin and outdated-link defenses', () =>
     assert.equal(parseInvite(`${ORIGIN}/receive/ABC123#${VALID_SECRET}`, ORIGIN).reason, 'outdated-link');
     assert.equal(parseInvite(`${ORIGIN}/other/ABC123#${FRAG}`, ORIGIN).reason, 'no-room');
 });
+
+// ---- consumePageInvite: the invite in the page's OWN URL ----
+
+/** Load qr-parse.js in a realm whose location is `url`. */
+function loadAt(url) {
+    const dom = new JSDOM('<!doctype html><html><head><title>t</title></head><body></body></html>', {
+        runScripts: 'outside-only', url,
+    });
+    const win = dom.window;
+    new win.Function(cryptoSource).call(win);
+    new win.Function(moduleSource).call(win);
+    return win;
+}
+
+test('consumePageInvite parses a reverse invite and scrubs the fragment', () => {
+    const win = loadAt(`${ORIGIN}/receive/ABC123?x=1#${FRAG}`);
+    const r = win.QrParse.consumePageInvite('receive');
+    assert.equal(r.ok, true);
+    assert.equal(r.page, 'receive');
+    assert.equal(r.roomId, 'ABC123');
+    assert.equal(r.qrSecret, VALID_K);
+    // K must be gone from the address bar; path and query stay.
+    assert.equal(win.location.hash, '');
+    assert.equal(win.location.pathname + win.location.search, '/receive/ABC123?x=1');
+});
+
+test('consumePageInvite ignores a URL for the other page', () => {
+    const win = loadAt(`${ORIGIN}/send/ABC123#${FRAG}`);
+    assert.equal(win.QrParse.consumePageInvite('receive'), null);
+    // Not ours to scrub: the fragment is left untouched.
+    assert.equal(win.location.hash, `#${FRAG}`);
+});
+
+test('consumePageInvite returns null on the plain page path', () => {
+    const win = loadAt(`${ORIGIN}/receive.html`);
+    assert.equal(win.QrParse.consumePageInvite('receive'), null);
+});
+
+test('consumePageInvite reports a missing secret without scrubbing', () => {
+    const win = loadAt(`${ORIGIN}/receive/ABC123`);
+    const r = win.QrParse.consumePageInvite('receive');
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'secret-missing');
+});
+
+test('errorMessage maps each failure reason to its i18n key', () => {
+    const { errorMessage } = load();
+    const i18n = { t: (k) => k };
+    const logger = { error: () => {} };
+    assert.equal(errorMessage({ reason: 'foreign-origin', foreignOrigin: 'https://x' }, i18n, logger), 'send.invalidQR.foreignOrigin');
+    assert.equal(errorMessage({ reason: 'secret-missing' }, i18n, logger), 'send.invalidQR.secretMissing');
+    assert.equal(errorMessage({ reason: 'outdated-link' }, i18n, logger), 'send.invalidQR.outdatedLink');
+    assert.equal(errorMessage({ reason: 'no-room' }, i18n, logger), 'send.invalidQR.noRoom');
+});

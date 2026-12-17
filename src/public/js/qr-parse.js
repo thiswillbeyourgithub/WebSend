@@ -28,6 +28,16 @@
  * Callers decide what to do with `page` (send.html's scanner navigates to a
  * 'receive' invite instead of joining it as a sender).
  *
+ * consumePageInvite(page) reads the invite from the page's OWN URL (opened
+ * from a camera app, or after send.html's scanner navigated to a reverse
+ * invite) and scrubs the fragment from the address bar. Shared by
+ * send.html (/send/...) and receive.html (/receive/...) so the scrub
+ * policy lives in one place. Returns null when the URL is not an invite
+ * for `page`, else the parseInvite result.
+ *
+ * errorMessage(r, i18n, logger) maps a failed result to the user-facing
+ * message (and logs why), for both pages and the in-app scanner.
+ *
  * 'outdated-link' means an invite from an older receiver page: either
  * pre-v2 (`#SECRET` without K, pairing would be unauthenticated) or
  * pre-v3 (a 16-byte K, 22 chars, from before K grew to 32 bytes). Both
@@ -83,5 +93,64 @@
         return { ok: true, page, roomId, secret, qrSecret };
     }
 
-    window.QrParse = Object.freeze({ parseInvite });
+    /**
+     * Parse the invite in the current page URL and scrub its fragment.
+     * The query string is dropped: invites are /PAGE/ROOM#SECRET:K.
+     * @param {'send'|'receive'} page - the page this script runs on
+     * @returns {object|null} parseInvite result, null if not an invite URL
+     */
+    function consumePageInvite(page) {
+        const loc = window.location;
+        if (!loc.pathname.startsWith('/' + page + '/')) return null;
+        const r = parseInvite(loc.origin + loc.pathname + loc.hash, loc.origin);
+        // A /send/ URL never parses as page 'receive' or vice versa (the
+        // regex captures the path's own page), so r.page === page here.
+        if (!r.ok) return r;
+        // Scrub the fragment (#SECRET:K) from the address bar now that it
+        // lives in `r`, so it is not on screen (screen share, shoulder
+        // surfing) and not picked up by "share" / "copy link" / a later
+        // bookmark. This does NOT erase it from browser history: Chromium
+        // records the navigation, full URL included, before any page script
+        // runs (History, Sessions and Favicons keep the original URL,
+        // replaceState only adds a clean second entry), and no page can
+        // delete history. Only an in-app scan that joins without navigating
+        // keeps K out of history entirely. See ARCHITECTURE Security §4.
+        // The path (/PAGE/ROOM) stays: the room id is not secret, it is
+        // already sent to the server in every request URL.
+        // Cost: reloading the page drops the invite, the user then rescans
+        // the QR (still valid while the room lives).
+        try {
+            window.history.replaceState(null, document.title, loc.pathname + loc.search);
+        } catch (_) {
+            // replaceState is always allowed same-origin; if an exotic
+            // sandbox blocks it, pairing still proceeds: the risk is the
+            // long-term residue, not this page.
+        }
+        return r;
+    }
+
+    /**
+     * User-facing message for a failed parseInvite result. The keys live
+     * under send.invalidQR.* for history, but describe the invite itself
+     * and are used by both pages.
+     * @returns {string}
+     */
+    function errorMessage(r, i18n, logger) {
+        if (r.reason === 'foreign-origin') {
+            logger.error(`Refusing invite for foreign origin: ${r.foreignOrigin}`);
+            return i18n.t('send.invalidQR.foreignOrigin');
+        }
+        if (r.reason === 'secret-missing') {
+            logger.error('Invalid invite - room secret missing');
+            return i18n.t('send.invalidQR.secretMissing');
+        }
+        if (r.reason === 'outdated-link') {
+            logger.error('Invite has no QR secret (link from an older WebSend version)');
+            return i18n.t('send.invalidQR.outdatedLink');
+        }
+        logger.error('Invalid invite - no room ID found');
+        return i18n.t('send.invalidQR.noRoom');
+    }
+
+    window.QrParse = Object.freeze({ parseInvite, consumePageInvite, errorMessage });
 })();

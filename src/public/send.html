@@ -67,8 +67,10 @@
 
             <!-- Reverse mode entry point: a PC without camera cannot scan
                  the phone's QR, so it shows its own QR instead and the
-                 phone that scans it becomes the receiver (step-host). -->
-            <button class="btn btn-action btn-secondary" id="host-mode-btn">
+                 phone that scans it becomes the receiver (step-host).
+                 Starts disabled: init() enables it once its click handler
+                 is attached, so an early click is never silently lost. -->
+            <button class="btn btn-action btn-secondary" id="host-mode-btn" disabled>
                 <span class="btn-icon">🔁</span>
                 <span data-i18n="send.host.start">No camera? Show a QR code for the phone to scan</span>
             </button>
@@ -273,21 +275,21 @@
 
     <script src="/js/doc-detect.js" integrity="sha384-8bf1b0K4/JxyohAVh4L2YMH2YGQVwJB1o9CjR3IQ4tzMPxDtbUTGi3EQ+z/gisD6" crossorigin="anonymous"></script>
     <script src="/js/eruda-loader.js" integrity="sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13"></script>
-    <script src="/js/i18n.js" integrity="sha384-ugs2AF+Ss6vaohvLXnQn4bRTBAiBPRB4UPqlh0I9nHUzmO8mpfaF27+fKpCFUNc/"></script>
+    <script src="/js/i18n.js" integrity="sha384-dH7v5qIfoY4fvJYTVxZeQLITmy2kwLbCaYJ98jezsdOEPkr8i8TR6tDnpRongpT2"></script>
     <script src="/js/logger.js" integrity="sha384-On0d9/0CRbEtQ7SlNbgqhKHb8kBO/gbaDiUSLWn5UIVp4Rs+ioS05TSuPsi4cNUF"></script>
     <script src="/js/sidebar.js" integrity="sha384-rEGm/Ie46rUUTp4fz2Q5FzUEdStptx5HUuosjylPMNn7WcK2KUgCapcQ0Wa3+3Ys"></script>
     <script src="/js/changelog.js" integrity="sha384-PTPfMghyNI8JJSn9WZeMcsPLiNN01qFTudxcANbq7vKxsLvJV8U5rRy64RJ72Idf"></script>
     <script src="/js/version.js" integrity="sha384-WwrJtaj50vwTOqnNb3E+JxFtV6Ppr2nMjcv/Bm/ErXpYnd5vxNbvZvPjLxsIUbdz"></script>
     <script src="/js/update-check.js" integrity="sha384-Hz7ohckx7ViM0g4wWOFB2n1UPWDWRsusdQvOcsWApjBaHi3vK1W8NuwbDDIKzALH"></script>
     <script src="/js/tour.js" integrity="sha384-fj697eJv2h1sBOALMdEogZxpwR8a4JmQl87u8BfD7KbPQmL46wQ5ZP30KdkaW7AH"></script>
-    <script src="/js/tour-steps.js" integrity="sha384-nqdMWump8IH+2kxJRY52PVazj3V4QzdAFi6elayAZcKVfIzH/6wVYYZ8N/fH6gAw"></script>
+    <script src="/js/tour-steps.js" integrity="sha384-Zoq/d4T/2a47ddyzuSDRc1O4RVxgoyFSIzqigbwN7QSzLaU9tPPvmELiGT2bQ4+0"></script>
     <script src="/js/transfer-stats.js" integrity="sha384-lu/ExktJtW6HNhT7a3EcrFnLSTRgHsnmhSyokfXeb8ZfsBAeucSXRAMLoUWNWHXg"></script>
     <script src="/js/wake-lock.js" integrity="sha384-EFvkQ0W+iVPn5Kd7naYcp+EFfROXvsHeQU5LwMd8vGEKYm6Ajf2BWmFsFZWDJJa7"></script>
     <script src="/js/noble-ml-kem1024.js" integrity="sha384-dfNBobEs+vzUyp72RNyk3R8iiSU7n7HAV6gzD95pKK9UEQf7Jbba/UwZ9rzBLMLM"></script>
     <script src="/js/crypto.js" integrity="sha384-ZIgytDUEaRxkRlT/vX/3UUGdNeJRPAKUb/Aci22Tga5FvczryMAiXPpacBmEbBeP"></script>
     <script src="/js/protocol.js" integrity="sha384-EX/4gwiQ2//wiPoq9ypn7paFWw0Put69BHBjAKpIh4HZFICPQu4Ve697daZYkzI0"></script>
     <script src="/js/pairing.js" crossorigin="anonymous" integrity="sha384-jK5tg1rK6tLbs1fvcyUw2aihK5YPdqS9RvdPuQ4RX3WgSHwSYc2rlqtNSPQprVK8"></script>
-    <script src="/js/webrtc.js" integrity="sha384-HJ/v/3mG/hyisilr1BxkrF0PsJDzaCr+6P/ScK179IqegdUGh063zv0TGyhBDZhh"></script>
+    <script src="/js/webrtc.js" integrity="sha384-paXjQn6tEBXsUoaJ+rj0ebW0hGwQB6K4yqzRXWO+kmfbU0taIW5IoxTAFTEbo/cW"></script>
     <script src="/js/transport-assembler.js" integrity="sha384-UCZoJWT8EYqihn3Wsw1PE/M5u+eXT5QMZY2Rvs2ezp2c6HeHXvQLhes/dsoslCIU"></script>
     <script src="/js/segment-stream.js" integrity="sha384-vYPirWIlAZuqrya8JHRylowxpn1RbvWAk0pe/MYpISoweEkzL21qRY+VXO29UVMk"></script>
     <script src="/js/ws-transport.js" integrity="sha384-H7HxKlRnaqe2hZc2viYROwITnrAPib1hwXV7+db73FawkRaSyUm0FhYzbnGF2QMm"></script>
@@ -300,7 +302,7 @@
     <script src="/js/sender-send.js" crossorigin="anonymous" integrity="sha384-WPecuadPaD0ccNH9Ozmogq2M260bzT9tsvofz/9cbaUekX/3WIXFmJ4/bhIp4Wrl"></script>
     <script src="/js/sender-connect.js" crossorigin="anonymous" integrity="sha384-+E+xZdZ2mnaNwboT7YeUJbX0SrT2vDiomFlWqj+4ej3RdtNZaO2rLaiKPMf/0/BJ"></script>
     <script src="/js/sender-camera.js" crossorigin="anonymous" integrity="sha384-2Q3ub5TXqv1ElGtk6RWFJjfWJOZd24ZJc4yWyfVn7pDh1RIlmF0J2E8n1VnwiPxw"></script>
-    <script src="/js/qr-parse.js" crossorigin="anonymous" integrity="sha384-/jnG8ZNTSGfenaOomwWEJeMEYjO5A5odRDVNsFCdw8t8KNno3XLYaZqzoZg+5gEC"></script>
+    <script src="/js/qr-parse.js" crossorigin="anonymous" integrity="sha384-egLbJzbZ/VRKyXZlLdRdviPAEs+3/cTeQ7ESaE1s1bPGyfCF/z9OCuKletUt8e1C"></script>
     <script src="/js/sender-gallery.js" crossorigin="anonymous" integrity="sha384-m5ywzA1eqOBVDeFTFz1RIDkk3wkfRye+99uTcpxf7sZ9iTbJA906VHTpm7dmteEB"></script>
     <script>
         // Initialize i18n first, then build the shared sidebar
@@ -398,70 +400,22 @@
             step.classList.remove('hidden');
         }
 
-        /**
-         * Map a failed QrParse.parseInvite result to a user-facing
-         * error. Shared by the page-URL path (opened from a camera app)
-         * and the in-page scanner so both refuse the same invites.
-         * @returns {string} i18n message
-         */
-        function inviteErrorMessage(r) {
-            if (r.reason === 'foreign-origin') {
-                logger.error(`Refusing invite for foreign origin: ${r.foreignOrigin}`);
-                return i18n.t('send.invalidQR.foreignOrigin');
-            }
-            if (r.reason === 'secret-missing') {
-                logger.error('Invalid invite - room secret missing');
-                return i18n.t('send.invalidQR.secretMissing');
-            }
-            if (r.reason === 'outdated-link') {
-                logger.error('Invite has no QR secret (link from an older WebSend version)');
-                return i18n.t('send.invalidQR.outdatedLink');
-            }
-            logger.error('Invalid invite - no room ID found');
-            return i18n.t('send.invalidQR.noRoom');
-        }
-
         async function init() {
             logger.info('Initializing sender...');
 
             // Check URL immediately before any async work so the UI updates
-            // right away when opened from a camera QR scanner app. The
-            // query string is dropped: invites are /send/ROOM#SECRET:K.
-            const invite = window.location.pathname.startsWith('/send/')
-                ? QrParse.parseInvite(
-                    window.location.origin + window.location.pathname + window.location.hash,
-                    window.location.origin)
-                : null;
+            // right away when opened from a camera QR scanner app. Also
+            // scrubs the fragment (#SECRET:K) from the address bar, see
+            // QrParse.consumePageInvite for what that does and does not
+            // protect against.
+            const invite = QrParse.consumePageInvite('send');
             if (invite && invite.ok) {
                 logger.info(`Room ID from URL: ${invite.roomId}`);
-                // Scrub the fragment (#SECRET:K) from the address bar now
-                // that it lives in `invite`, so it is not on screen (screen
-                // share, shoulder surfing) and not picked up by "share" /
-                // "copy link" / a later bookmark. This does NOT erase it from
-                // browser history: Chromium records the navigation, full URL
-                // included, before any page script runs (checked on Chromium
-                // 2026-12: History, Sessions and Favicons keep the original
-                // URL, replaceState only adds a clean second entry), and no
-                // page can delete history. Only the in-app scanner
-                // (processScannedQR) keeps K out of history entirely, since
-                // it never navigates. See ARCHITECTURE Security §4.
-                // The path (/send/ROOM) stays: the room id is not secret,
-                // it is already sent to the server in every request URL.
-                // Cost: reloading the page drops the invite, the sender
-                // then rescans the QR (still valid while the room lives).
-                try {
-                    window.history.replaceState(null, document.title,
-                        window.location.pathname + window.location.search);
-                } catch (_) {
-                    // replaceState is always allowed same-origin; if an
-                    // exotic sandbox blocks it, pairing still proceeds:
-                    // the risk is the long-term residue, not this page.
-                }
                 showStep(stepConnecting);
                 document.getElementById('connection-status').textContent = i18n.t('send.connecting');
                 document.getElementById('connection-status').className = 'status status-info';
             } else if (invite && invite.reason !== 'no-room') {
-                document.getElementById('connection-status').textContent = inviteErrorMessage(invite);
+                document.getElementById('connection-status').textContent = QrParse.errorMessage(invite, i18n, logger);
                 document.getElementById('connection-status').className = 'status status-error';
                 showStep(stepConnecting);
                 return; // No point continuing without a complete invite
@@ -587,11 +541,15 @@
                 if (e.key === 'Enter') document.getElementById('manual-url-btn').click();
             });
             // Optional chaining: the button is removed on the open host of a split-auth deploy.
-            document.getElementById('host-mode-btn')?.addEventListener('click', () => {
-                trackEvent('host-mode');
-                showStep(stepHost);
-                SenderConnect.host();
-            });
+            const hostModeBtn = document.getElementById('host-mode-btn');
+            if (hostModeBtn) {
+                hostModeBtn.addEventListener('click', () => {
+                    trackEvent('host-mode');
+                    showStep(stepHost);
+                    SenderConnect.host();
+                });
+                hostModeBtn.disabled = false;
+            }
             document.getElementById('use-camera-btn').addEventListener('click', async () => {
                 showStep(stepCamera);
                 const ok = await SenderCamera.startCapture();
@@ -665,7 +623,7 @@
                 // parsed (validated) parts rather than reusing the raw QR.
                 // Unlike a normal in-app scan this navigation does put K in
                 // browser history, exactly like opening the QR with the
-                // phone's camera app would (see the init() comment above).
+                // phone's camera app would (see QrParse.consumePageInvite).
                 logger.info(`Scanned reverse invite for room ${r.roomId}, opening the receive page`);
                 window.location.assign(HostConnect.buildInviteUrl({
                     origin: window.location.origin, page: 'receive',
@@ -679,7 +637,7 @@
                 await SenderConnect.join(r.roomId, r.secret, r.qrSecret);
                 return;
             }
-            showToast(inviteErrorMessage(r), { type: 'error' });
+            showToast(QrParse.errorMessage(r, i18n, logger), { type: 'error' });
             showStep(stepScan);
         }
 

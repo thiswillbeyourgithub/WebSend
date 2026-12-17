@@ -118,21 +118,22 @@
     </div>
 
     <script src="/js/eruda-loader.js" integrity="sha384-CHaksGu1LZDt+58WiqaLjZsk6aMivTSsYZ5N5UXzbyW6IyTLSQnWTJZxQvGp+T13"></script>
-    <script src="/js/i18n.js" integrity="sha384-ugs2AF+Ss6vaohvLXnQn4bRTBAiBPRB4UPqlh0I9nHUzmO8mpfaF27+fKpCFUNc/"></script>
+    <script src="/js/i18n.js" integrity="sha384-dH7v5qIfoY4fvJYTVxZeQLITmy2kwLbCaYJ98jezsdOEPkr8i8TR6tDnpRongpT2"></script>
     <script src="/js/logger.js" integrity="sha384-On0d9/0CRbEtQ7SlNbgqhKHb8kBO/gbaDiUSLWn5UIVp4Rs+ioS05TSuPsi4cNUF"></script>
     <script src="/js/sidebar.js" integrity="sha384-rEGm/Ie46rUUTp4fz2Q5FzUEdStptx5HUuosjylPMNn7WcK2KUgCapcQ0Wa3+3Ys"></script>
     <script src="/js/changelog.js" integrity="sha384-PTPfMghyNI8JJSn9WZeMcsPLiNN01qFTudxcANbq7vKxsLvJV8U5rRy64RJ72Idf"></script>
     <script src="/js/version.js" integrity="sha384-WwrJtaj50vwTOqnNb3E+JxFtV6Ppr2nMjcv/Bm/ErXpYnd5vxNbvZvPjLxsIUbdz"></script>
     <script src="/js/update-check.js" integrity="sha384-Hz7ohckx7ViM0g4wWOFB2n1UPWDWRsusdQvOcsWApjBaHi3vK1W8NuwbDDIKzALH"></script>
     <script src="/js/tour.js" integrity="sha384-fj697eJv2h1sBOALMdEogZxpwR8a4JmQl87u8BfD7KbPQmL46wQ5ZP30KdkaW7AH"></script>
-    <script src="/js/tour-steps.js" integrity="sha384-nqdMWump8IH+2kxJRY52PVazj3V4QzdAFi6elayAZcKVfIzH/6wVYYZ8N/fH6gAw"></script>
+    <script src="/js/tour-steps.js" integrity="sha384-Zoq/d4T/2a47ddyzuSDRc1O4RVxgoyFSIzqigbwN7QSzLaU9tPPvmELiGT2bQ4+0"></script>
     <script src="/js/transfer-stats.js" integrity="sha384-lu/ExktJtW6HNhT7a3EcrFnLSTRgHsnmhSyokfXeb8ZfsBAeucSXRAMLoUWNWHXg"></script>
     <script src="/js/wake-lock.js" integrity="sha384-EFvkQ0W+iVPn5Kd7naYcp+EFfROXvsHeQU5LwMd8vGEKYm6Ajf2BWmFsFZWDJJa7"></script>
     <script src="/js/noble-ml-kem1024.js" integrity="sha384-dfNBobEs+vzUyp72RNyk3R8iiSU7n7HAV6gzD95pKK9UEQf7Jbba/UwZ9rzBLMLM"></script>
     <script src="/js/crypto.js" integrity="sha384-ZIgytDUEaRxkRlT/vX/3UUGdNeJRPAKUb/Aci22Tga5FvczryMAiXPpacBmEbBeP"></script>
+    <script src="/js/qr-parse.js" crossorigin="anonymous" integrity="sha384-egLbJzbZ/VRKyXZlLdRdviPAEs+3/cTeQ7ESaE1s1bPGyfCF/z9OCuKletUt8e1C"></script>
     <script src="/js/protocol.js" integrity="sha384-EX/4gwiQ2//wiPoq9ypn7paFWw0Put69BHBjAKpIh4HZFICPQu4Ve697daZYkzI0"></script>
     <script src="/js/pairing.js" crossorigin="anonymous" integrity="sha384-jK5tg1rK6tLbs1fvcyUw2aihK5YPdqS9RvdPuQ4RX3WgSHwSYc2rlqtNSPQprVK8"></script>
-    <script src="/js/webrtc.js" integrity="sha384-HJ/v/3mG/hyisilr1BxkrF0PsJDzaCr+6P/ScK179IqegdUGh063zv0TGyhBDZhh"></script>
+    <script src="/js/webrtc.js" integrity="sha384-paXjQn6tEBXsUoaJ+rj0ebW0hGwQB6K4yqzRXWO+kmfbU0taIW5IoxTAFTEbo/cW"></script>
     <script src="/js/transport-assembler.js" integrity="sha384-UCZoJWT8EYqihn3Wsw1PE/M5u+eXT5QMZY2Rvs2ezp2c6HeHXvQLhes/dsoslCIU"></script>
     <script src="/js/segment-stream.js" integrity="sha384-vYPirWIlAZuqrya8JHRylowxpn1RbvWAk0pe/MYpISoweEkzL21qRY+VXO29UVMk"></script>
     <script src="/js/ws-transport.js" integrity="sha384-H7HxKlRnaqe2hZc2viYROwITnrAPib1hwXV7+db73FawkRaSyUm0FhYzbnGF2QMm"></script>
@@ -171,6 +172,15 @@
          * 6. Send public key to sender, derive session keys (ECDH + QR
          *    secret K) and exchange encrypted key-confirms (js/pairing.js)
          * 7. Receive encrypted photos and decrypt them once bound
+         *
+         * Reverse (join) mode: opened at /receive/ROOM#SECRET:K, from the
+         * QR of a PC without camera (SenderConnect.host on send.html).
+         * Steps 2-5 are swapped: the PC hosts the room and this page JOINS
+         * it (Transport.createForSender, the signaling joiner role). Only
+         * the signaling role swaps: this page keeps the pairing role
+         * 'receiver' (it sends public-key, the PC proves K with its
+         * key-confirm), so steps 1, 6 and 7 are unchanged and the PC can
+         * send files exactly like a phone does.
          */
 
         let rtc = null;
@@ -185,6 +195,13 @@
         // Kept across same-room reconnects (the QR stays valid), rotated by
         // startNewPairing.
         let qrSecret = '';
+        // Reverse-mode invite (QrParse.parseInvite result: roomId, secret,
+        // qrSecret) when this page was opened at /receive/ROOM#SECRET:K,
+        // null in the normal mode where this page hosts and shows the QR.
+        // Kept for the page's lifetime: a dropped connection rejoins the
+        // same room with the same secrets (rejoinHostedRoom), the PC keeps
+        // its QR valid by re-offering on that room.
+        let joinInvite = null;
 
         // Transfer stats state
         let receiveXferStart = null;
@@ -296,7 +313,7 @@
                         const s = rtc && rtc.pc ? rtc.pc.connectionState : null;
                         if (s === 'failed' || s === 'disconnected') {
                             logger.info('Connection did not self-heal; restarting same-room reconnect');
-                            reconnectReceiverSameRoom();
+                            reconnectSameSession();
                         } else {
                             logger.success('Connection self-healed after resume; no reconnect needed');
                         }
@@ -307,6 +324,22 @@
 
         async function init() {
             logger.info('Initializing receiver...');
+
+            // Reverse invite in our own URL? Parsed before any async work
+            // so the "connecting to the computer" state shows at once, and
+            // the fragment is scrubbed from the address bar (see
+            // QrParse.consumePageInvite). A bare /receive/garbage path
+            // ('no-room') falls back to the normal QR mode like send.html.
+            const invite = QrParse.consumePageInvite('receive');
+            if (invite && invite.ok) {
+                joinInvite = invite;
+                logger.info(`Reverse invite for room ${invite.roomId}: joining the computer's room`);
+                enterJoinModeUi();
+            } else if (invite && invite.reason !== 'no-room') {
+                enterJoinModeUi();
+                setWaitingStatus(QrParse.errorMessage(invite, i18n, logger), 'status-error');
+                return; // No point continuing without a complete invite
+            }
 
             try {
                 // Fetch config for ICE servers and dev mode
@@ -320,8 +353,14 @@
                 // Show DEV mode status and version in sidebar
                 updateDevBadge(config);
 
-                // Generate encryption key pair and the QR secret K
                 keyPair = await WebSendCrypto.generateKeyPair();
+                if (joinInvite) {
+                    preloadExportTools();
+                    await joinHostedRoom();
+                    return;
+                }
+
+                // Normal mode: fresh QR secret K, this page hosts the room.
                 qrSecret = WebSendCrypto.generateQrSecret();
                 newPairing();
 
@@ -343,6 +382,10 @@
 
             } catch (e) {
                 logger.error('Initialization failed: ' + e.message);
+                if (joinInvite) {
+                    setWaitingStatus(joinFailureMessage(e), 'status-error');
+                    return;
+                }
                 const errMsg = document.createElement('p');
                 errMsg.style.color = 'var(--danger)';
                 errMsg.textContent = i18n.t('receive.initFailed');
@@ -394,8 +437,156 @@
             logger.info(`QR code URL: ${inviteOrigin}/send/${rtc.roomId}#<redacted>`);
             await HostConnect.renderInvite(document.getElementById('qr-container'), url, { i18n, logger });
             document.getElementById('status-waiting').classList.remove('hidden');
+            preloadExportTools();
+        }
+
+        /**
+         * Warm up the export libraries (client-zip, scribe OCR) while the
+         * user is still pairing, so the first export does not wait on them.
+         */
+        function preloadExportTools() {
             ReceiveExport.preloadClientZip();
             ReceiveExport.preloadScribe();
+        }
+
+        // ============ Reverse (join) mode ============
+
+        /** Set the pre-connection status line (#status-waiting). */
+        function setWaitingStatus(text, cls) {
+            const el = document.getElementById('status-waiting');
+            el.textContent = text;
+            el.className = 'status ' + cls;
+        }
+
+        /**
+         * Join mode has no QR to show: hide it and the "scan this QR"
+         * subtitle, and show the status line instead.
+         */
+        function enterJoinModeUi() {
+            document.getElementById('qr-container').classList.add('hidden');
+            const subtitle = document.querySelector('#step-qr .subtitle');
+            if (subtitle) subtitle.classList.add('hidden');
+            setWaitingStatus(i18n.t('receive.join.connecting'), 'status-info');
+        }
+
+        /**
+         * Map a join failure to a message. RoomGoneError (404) means the
+         * PC closed its page or the room hit the server TTL: the link is
+         * dead for good and only a new QR from the PC helps. Anything else
+         * (network, 401 on a corrupted link) gets the generic message.
+         */
+        function joinFailureMessage(e) {
+            return (e && e.name === 'RoomGoneError')
+                ? i18n.t('receive.join.expired')
+                : i18n.t('receive.join.failed');
+        }
+
+        /**
+         * Join the PC's room with a fresh transport and pairing. The caller
+         * provides a fresh keyPair. K comes from the invite (the PC
+         * generated it), it is restored here because cleanupAllData and
+         * dropPairing do not keep it around.
+         * Resolves once signaling is done; the connection itself arrives
+         * through onConnected like in normal mode.
+         */
+        async function joinHostedRoom() {
+            qrSecret = joinInvite.qrSecret;
+            newPairing();
+            rtc = Transport.createForSender();
+            await rtc.init();
+            wireRtc();
+            // Only the room secret goes to the server (X-Room-Secret);
+            // K never leaves this device.
+            await rtc.joinRoom(joinInvite.roomId, joinInvite.secret);
+            wakeLockMgr.desired = true;
+            await wakeLockMgr.acquire();
+        }
+
+        // First rejoin waits for the PC to notice the drop and re-offer on
+        // the same room (SenderConnect.reconnectHost): joining before that
+        // would answer the stale offer, which WebRTC cannot use (the relay
+        // would still pair the two slots, but waiting is cheaper than a
+        // doomed ICE attempt). Later attempts back off, bounded so a PC that
+        // is gone for good does not keep this page polling forever.
+        const REJOIN_FIRST_DELAY_MS = 3000;
+        const REJOIN_MAX_ATTEMPTS = 8;
+        // Re-entrancy guard: onDisconnected, a failed pairing and the
+        // visibilitychange handler can all fire for the same drop.
+        let rejoining = false;
+
+        /**
+         * Join-mode analogue of reconnectReceiverSameRoom: tear down the
+         * per-pairing crypto and transport, keep the user data, and rejoin
+         * the same room with the same secrets and K. The PC re-proves K
+         * with a fresh key-confirm before any file is accepted.
+         */
+        async function rejoinHostedRoom() {
+            if (rejoining) return;
+            rejoining = true;
+            logger.info('Rejoining the computer\'s room (same room, preserving data)...');
+            const hasImages = receivedImages.filter(img => img !== null).length > 0;
+            // Without images there is nothing on the connected step worth
+            // keeping on screen: go back to the status line of step-qr.
+            if (!hasImages) {
+                document.getElementById('step-connected').classList.add('hidden');
+                document.getElementById('step-qr').classList.remove('hidden');
+            }
+            const statusEl = hasImages
+                ? document.querySelector('#step-connected .status')
+                : document.getElementById('status-waiting');
+            const setStatus = (text, cls) => {
+                if (!statusEl) return;
+                statusEl.textContent = text;
+                statusEl.className = 'status ' + cls;
+            };
+            setStatus(i18n.t('receive.reconnecting'), 'status-info');
+
+            if (rtc) {
+                try { rtc.close(); } catch (_) {}
+                rtc = null;
+            }
+            stopPublicKeyResend();
+            dropPairing();
+            keyPair = null;
+            inReconnect = false;
+            pendingReplaceHash = null;
+
+            try {
+                for (let attempt = 1; attempt <= REJOIN_MAX_ATTEMPTS; attempt++) {
+                    const delay = attempt === 1 ? REJOIN_FIRST_DELAY_MS : Math.min(2000 * attempt, 10000);
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    try {
+                        keyPair = await WebSendCrypto.generateKeyPair();
+                        await joinHostedRoom();
+                        logger.info(`Rejoined room ${joinInvite.roomId} (attempt ${attempt})`);
+                        return;
+                    } catch (e) {
+                        if (rtc) {
+                            try { rtc.close(); } catch (_) {}
+                            rtc = null;
+                        }
+                        dropPairing();
+                        if (e && e.name === 'RoomGoneError') {
+                            logger.error('The computer\'s room is gone; a new QR is needed');
+                            setStatus(joinFailureMessage(e), 'status-error');
+                            return;
+                        }
+                        logger.warn(`Rejoin attempt ${attempt}/${REJOIN_MAX_ATTEMPTS} failed: ${e.message}`);
+                    }
+                }
+                setStatus(i18n.t('receive.reconnectFailed'), 'status-error');
+            } finally {
+                rejoining = false;
+            }
+        }
+
+        /**
+         * Restore the session after a drop without shredding user data:
+         * rejoin the PC's room in join mode, re-offer our own room (same
+         * QR) in normal mode.
+         */
+        function reconnectSameSession() {
+            return joinInvite ? rejoinHostedRoom() : reconnectReceiverSameRoom();
         }
 
         /** Update the status indicator based on WebRTC connection state changes */
@@ -629,13 +820,14 @@
             // and rotates to a fresh QR.
             if (receivedImages.filter(img => img !== null).length > 0) {
                 showReconnectBanner();
-                // Re-prepare the same-room offer in the background so the QR
-                // immediately works again for the same sender.
-                reconnectReceiverSameRoom();
+                // Re-prepare the same-room offer (or rejoin the PC's room in
+                // join mode) in the background so the same QR immediately
+                // works again for the same sender.
+                reconnectSameSession();
             } else {
                 // No data to preserve: same-room reconnect (still no shred,
                 // since there is nothing to shred).
-                reconnectReceiverSameRoom();
+                reconnectSameSession();
             }
         }
 
@@ -676,7 +868,13 @@
                 if (!confirm(i18n.t('receive.startNewPairingConfirm'))) return;
                 startNewPairing();
             });
-            banner.replaceChildren(bannerMsg, bannerBtn, newPairingBtn);
+            // Join mode has no QR of its own to show: the page rejoins the
+            // PC's room by itself (rejoinHostedRoom).
+            if (joinInvite) {
+                banner.replaceChildren(bannerMsg, newPairingBtn);
+            } else {
+                banner.replaceChildren(bannerMsg, bannerBtn, newPairingBtn);
+            }
             banner.classList.remove('hidden');
         }
 
@@ -767,9 +965,18 @@
          * banner button and as the fallback when the server-side room is gone.
          */
         async function startNewPairing() {
-            logger.info('Starting new pairing — shredding all in-memory data');
+            logger.info('Starting new pairing: shredding all in-memory data');
             cleanupAllData();
             hideReconnectBanner();
+
+            // Join mode: a new pairing means scanning the PC's NEW QR, and
+            // the scanner lives on send.html, which hands a reverse invite
+            // back to /receive/... (processScannedQR). Data is already
+            // shredded above.
+            if (joinInvite) {
+                window.location.assign('/send.html');
+                return;
+            }
 
             // Reset connected-step UI back to its initial state.
             document.getElementById('step-connected').classList.add('hidden');
@@ -979,7 +1186,7 @@
             logger.error(`Pairing failed (${reason}): the sender did not prove knowledge of the QR secret; no files accepted`);
             document.getElementById('waiting-confirmation').classList.add('hidden');
             showToast(i18n.t('pairing.failed'), { type: 'error', duration: 0 });
-            reconnectReceiverSameRoom();
+            reconnectSameSession();
         }
 
         function handleProgress(msg) {

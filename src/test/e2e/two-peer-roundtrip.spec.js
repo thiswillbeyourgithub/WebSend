@@ -173,3 +173,67 @@ test('multi-segment file (>1 MiB) arrives byte-identical', async ({ browser }) =
         await ctxB.close();
     }
 });
+
+test('reverse mode: a PC without camera hosts, the phone joins and receives', async ({ browser }) => {
+    // The PC (send.html, the file SENDER) shows a QR via #host-mode-btn
+    // and hosts the room; the phone opens /receive/ROOM#SECRET:K and joins
+    // it while keeping the pairing role 'receiver'. A file sent from the
+    // PC must arrive byte-identical on the phone.
+    ensureBigFixture();
+    const expectedSha = require('crypto')
+        .createHash('sha256').update(fs.readFileSync(FIXTURE_BIG)).digest('hex');
+
+    const ctxPc = await browser.newContext();
+    const ctxPhone = await browser.newContext();
+    try {
+        // A first visit to send.html auto-starts the guided tour, whose
+        // dialog would sit over #host-mode-btn: behave as a returning user.
+        await ctxPc.addInitScript(() => localStorage.setItem('websend.tourSeen.send', '1'));
+        const pc = await ctxPc.newPage();
+        await pc.goto('/send.html');
+        await pc.click('#host-mode-btn');
+        await pc.waitForSelector('#host-qr-container #qr-url-input', { timeout: 12000 });
+        const inviteUrl = await pc.inputValue('#host-qr-container #qr-url-input');
+        expect(new URL(inviteUrl).pathname).toMatch(/^\/receive\/[A-Z0-9]{6}$/);
+        const fragment = new URL(inviteUrl).hash.substring(1);
+        expect(fragment).toContain(':');
+
+        const phone = await ctxPhone.newPage();
+        await phone.goto(inviteUrl);
+        await phone.waitForLoadState('domcontentloaded');
+        // Join mode shows no QR of its own, and K is scrubbed from the URL.
+        await expect(phone.locator('#qr-container')).toBeHidden();
+        expect(new URL(phone.url()).hash).toBe('');
+        expect(phone.url()).not.toContain(fragment.split(':')[1]);
+
+        // Both sides bound through the usual key-confirm.
+        await pc.waitForFunction(
+            () => window.SenderConnect && window.SenderConnect.isVerified(),
+            { timeout: 20000 }
+        );
+        await phone.waitForFunction(
+            () => document.getElementById('waiting-confirmation').classList.contains('hidden')
+                && !document.getElementById('step-connected').classList.contains('hidden'),
+            { timeout: 10000 }
+        );
+
+        // A single non-image file is sent automatically once selected.
+        await pc.setInputFiles('#file-input', FIXTURE_BIG);
+        await phone.waitForFunction(
+            () => document.querySelector('#received-images a[id^="download-"]') !== null,
+            { timeout: 60000 }
+        );
+        await phone.click('#received-images .card-kebab-btn');
+        const downloadPromise = phone.waitForEvent('download', { timeout: 30000 });
+        await phone.click('#received-images a[id^="download-"]');
+        const download = await downloadPromise;
+        const gotSha = require('crypto')
+            .createHash('sha256')
+            .update(fs.readFileSync(await download.path()))
+            .digest('hex');
+        expect(gotSha).toBe(expectedSha);
+    } finally {
+        await ctxPc.close();
+        await ctxPhone.close();
+    }
+});

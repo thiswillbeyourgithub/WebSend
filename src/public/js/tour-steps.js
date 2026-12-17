@@ -65,6 +65,9 @@
     };
 
     // An invite link (/send/ROOM#SECRET:K, from a camera app) serves send.html too.
+    // A reverse invite (/receive/ROOM#SECRET:K, QR shown by a PC without
+    // camera) serves receive.html in join mode: page stays null there on
+    // purpose, since the receive tour points at the QR this mode hides.
     const path = location.pathname;
     const isInvite = path.startsWith('/send/');
     const page = isInvite ? 'send'

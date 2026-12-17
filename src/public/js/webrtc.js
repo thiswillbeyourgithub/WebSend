@@ -776,7 +776,10 @@ class WebSendRTC {
                     throw new Error('Invalid room secret — the QR code may be corrupted or expired');
                 }
                 if (checkResponse.status === 404) {
-                    throw new Error('Room not found — it may have expired (rooms last 10 minutes)');
+                    // RoomGoneError (not a plain Error) so a reverse-mode
+                    // receiver can stop retrying a dead room (receive.html
+                    // rejoinHostedRoom); the message is unchanged for UIs.
+                    throw new RoomGoneError('Room not found: it may have expired (rooms last 10 minutes)');
                 }
                 throw new Error(`Room check failed (HTTP ${checkResponse.status})`);
             }
