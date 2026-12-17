@@ -145,6 +145,7 @@
     <script src="/js/scribe-handle.js" crossorigin="anonymous" integrity="sha384-sT/oBnggwRuWbkkBuW2DhJByI2ut+8Z1Z1NsZMYLTOmfurrtLPPyFPuTXD1dCXjr"></script>
     <script src="/js/pdf-builder.js" crossorigin="anonymous" integrity="sha384-CyO5TKKXJdtZTcfcXkZwriItvfC60Mzed8gPtfCKnVZmwqToTUjVl6/w1Biwh0b/"></script>
     <script src="/js/peer-ui.js" crossorigin="anonymous" integrity="sha384-DACjoPt0PCp5I8nkvvnuOEWWdv1dvvWc6YIBgm6cn3E+3eaRwQ/XtGx1f2B1o/P7"></script>
+    <script src="/js/host-connect.js" crossorigin="anonymous" integrity="sha384-+sp2JcN4eynW6rXMa0VV1JTZRj6etQZVt8FsiuT3Wz+OjpDRpzXymN+FlhEfS3eq"></script>
     <script src="/js/receive-card.js" crossorigin="anonymous" integrity="sha384-x8vMzZZDAgweK87uBvoorsKvW1eMvmTVkFvr3HY7GtE2q3/0nRIdmOhxkAhfa92X"></script>
     <script src="/js/collections.js" crossorigin="anonymous" integrity="sha384-jT/qyuV/2VKA8C4pGdZHuAiH/p2L34W3/nONAQfo0nJneTmi9ePGrU076mzSL1sm"></script>
     <script src="/js/bg-ocr.js" crossorigin="anonymous" integrity="sha384-nl9kEorbRTy8HzhQZ8Sxz66x6xn/EmfIwtL5sahKedYg3B1S8PwxAYHuXjlTW3Ic"></script>
@@ -324,51 +325,21 @@
                 qrSecret = WebSendCrypto.generateQrSecret();
                 newPairing();
 
-                // Initialize WebRTC
+                // Initialize the transport in the signaling HOST role,
+                // create the room and store the offer (before the QR is
+                // rendered, so the room is joinable the instant the QR is
+                // scannable; see HostConnect.publishOffer).
                 rtc = Transport.createForReceiver();
                 await rtc.init();
-
-                // Set up connection handlers
-                rtc.onConnected = onConnected;
-                rtc.onDisconnected = onDisconnected;
-                rtc.onMessage = onMessage;
-                rtc.onStateChange = onStateChange;
-                rtc.onConnectionTypeDetected = PeerUI.onConnectionTypeDetected;
-                rtc.onReconnecting = onReconnecting;
-                rtc.onReconnected = onReconnected;
-
-                // Create the room: this yields the room id + secret.
-                const roomInfo = await rtc.createRoom();
-                senderSecret = roomInfo.secret;
-
-                // Store the offer BEFORE rendering the QR so the room is
-                // already joinable the instant the QR is scannable. This is
-                // cheap now: with trickle ICE createOfferAndStore is ~1 RTT
-                // (the offer is posted without waiting for candidate
-                // gathering), so the QR is not delayed by 10-20s the way it
-                // was when the offer waited on a full TURNS gather.
-                await rtc.createOfferAndStore();
+                wireRtc();
+                senderSecret = await HostConnect.publishOffer(rtc, null);
                 await generateQRCode();
 
                 // Keep screen awake while waiting for sender to scan QR
                 wakeLockMgr.desired = true;
                 await wakeLockMgr.acquire();
 
-                // Start waiting for answer. If the room expires before the
-                // sender connects (RoomGoneError), recreate the room rather
-                // than leaving the user staring at "expired".
-                rtc.waitForAnswer().catch(e => {
-                    logger.error('Failed waiting for answer: ' + e.message);
-                    if (e && e.name === 'RoomGoneError') {
-                        // Server-side room expired: the QR is no longer valid, so a
-                        // brand-new room is mandatory. Treat this as a new pairing
-                        // and shred any in-memory data first.
-                        startNewPairing();
-                        return;
-                    }
-                    document.getElementById('status-waiting').textContent = i18n.t('receive.expired');
-                    document.getElementById('status-waiting').className = 'status status-error';
-                });
+                awaitSender();
 
             } catch (e) {
                 logger.error('Initialization failed: ' + e.message);
@@ -379,100 +350,52 @@
             }
         }
 
+        /**
+         * Attach this page's handlers to the current transport. Called on
+         * every (re)creation of `rtc` (init, same-room reconnect, new
+         * pairing) so the callback list cannot drift between those paths.
+         */
+        function wireRtc() {
+            HostConnect.wire(rtc, {
+                onConnected, onDisconnected, onMessage, onStateChange,
+                onConnectionTypeDetected: PeerUI.onConnectionTypeDetected,
+                onReconnecting, onReconnected,
+            });
+        }
+
+        /**
+         * Wait (in background) for the sender to answer our offer. If the
+         * room expires first (RoomGoneError) the QR is no longer valid, so
+         * a brand-new room is mandatory: treat it as a new pairing (which
+         * shreds in-memory data) rather than leaving the user staring at
+         * "expired".
+         */
+        function awaitSender() {
+            HostConnect.awaitJoiner(rtc, {
+                logger,
+                onRoomGone: () => startNewPairing(),
+                onError: () => {
+                    const statusWaiting = document.getElementById('status-waiting');
+                    statusWaiting.textContent = i18n.t('receive.expired');
+                    statusWaiting.className = 'status status-error';
+                },
+            });
+        }
+
         async function generateQRCode() {
-            const container = document.getElementById('qr-container');
-            container.innerHTML = '';
-
-            // Build the URL using the current domain the user connected from.
-            // This ensures the QR code works regardless of which whitelisted domain is used.
-            // The secret is in the URL hash fragment (not sent to server in HTTP requests).
-            //
-            // Receiver-only auth (AUTH_SCOPE=receiver): the server hands us a
-            // senderOrigin (the OPEN host) so the unauthenticated sender lands
-            // there instead of this gated receiver host (which would bounce
-            // them to SSO). It is still same-origin from the sender's point of
-            // view, so the QR parser's foreign-origin defense is unaffected. In
-            // the default 'both' mode senderOrigin is null and we keep using our
-            // own origin exactly as before.
+            // Sender origin: see HostConnect.buildInviteUrl (open host when
+            // AUTH_SCOPE=receiver, our own origin otherwise).
             const inviteOrigin = (window.__wsConfig && window.__wsConfig.senderOrigin) || window.location.origin;
-            // Fragment = SECRET:K. K binds the key derivation, so a
-            // signaling MITM (who sees neither) cannot pass key-confirm.
-            const url = `${inviteOrigin}/send/${rtc.roomId}#${senderSecret}:${qrSecret}`;
-
+            const url = HostConnect.buildInviteUrl({
+                origin: inviteOrigin, page: 'send', roomId: rtc.roomId,
+                joinerSecret: senderSecret, qrSecret,
+            });
             // Never log the fragment: logs are visible in the debug panel.
             logger.info(`QR code URL: ${inviteOrigin}/send/${rtc.roomId}#<redacted>`);
-
-            try {
-                const canvas = document.createElement('canvas');
-                await QRCode.toCanvas(canvas, url, {
-                    width: 280,
-                    margin: 2,
-                    errorCorrectionLevel: 'M' // Medium error correction - URL is short
-                });
-                container.appendChild(canvas);
-
-                // Add copyable URL below the QR code.
-                // Built with createElement (not innerHTML + template string) so
-                // `url` is never fed through HTML parsing — eliminates any chance
-                // of an XSS injection if the URL somehow contains special chars.
-                const urlBox = document.createElement('div');
-                urlBox.style.cssText = 'margin-top: 12px; text-align: center; width: 100%;';
-
-                const urlLabel = document.createElement('p');
-                urlLabel.style.cssText = 'margin: 0 0 6px 0; color: #666; font-size: 0.85rem;';
-                urlLabel.textContent = i18n.t('receive.orCopyLink');
-
-                const urlRow = document.createElement('div');
-                urlRow.style.cssText = 'display: flex; gap: 6px; align-items: center;';
-
-                const urlInput = document.createElement('input');
-                urlInput.type = 'text';
-                urlInput.value = url; // .value assignment is safe — no HTML parsing
-                urlInput.readOnly = true;
-                urlInput.id = 'qr-url-input';
-                urlInput.style.cssText = 'flex: 1; padding: 8px 10px; font-size: 0.75rem; border-radius: 5px; border: 1px solid #ccc; background: #f8f9fa; font-family: monospace;';
-                urlInput.addEventListener('click', () => urlInput.select());
-
-                const copyBtn = document.createElement('button');
-                copyBtn.style.cssText = 'padding: 8px 12px; border: 1px solid #ccc; border-radius: 5px; background: #fff; cursor: pointer; font-size: 0.85rem;';
-                copyBtn.title = i18n.t('receive.copy');
-                copyBtn.textContent = '📋';
-                copyBtn.addEventListener('click', () => {
-                    navigator.clipboard.writeText(url)
-                        .then(() => { copyBtn.textContent = '✓'; })
-                        .catch(() => { urlInput.select(); });
-                });
-
-                urlRow.appendChild(urlInput);
-                urlRow.appendChild(copyBtn);
-                urlBox.appendChild(urlLabel);
-                urlBox.appendChild(urlRow);
-                container.appendChild(urlBox);
-
-                logger.success('QR code generated');
-                document.getElementById('status-waiting').classList.remove('hidden');
-                ReceiveExport.preloadClientZip();
-                ReceiveExport.preloadScribe();
-            } catch (e) {
-                logger.error('QR code generation failed: ' + e.message);
-                const fallbackWrap = document.createElement('div');
-                fallbackWrap.style.cssText = 'padding: 20px; text-align: center;';
-                const fallbackMsg = document.createElement('p');
-                fallbackMsg.style.cssText = 'color: var(--danger); margin-bottom: 10px;';
-                fallbackMsg.textContent = i18n.t('receive.qrFailed');
-                const fallbackInput = document.createElement('input');
-                fallbackInput.type = 'text';
-                fallbackInput.value = url;
-                fallbackInput.readOnly = true;
-                fallbackInput.style.cssText = 'width: 100%; padding: 10px; font-size: 0.8rem; border-radius: 5px; border: 1px solid var(--line);';
-                fallbackInput.addEventListener('click', () => fallbackInput.select());
-                fallbackWrap.appendChild(fallbackMsg);
-                fallbackWrap.appendChild(fallbackInput);
-                container.replaceChildren(fallbackWrap);
-                document.getElementById('status-waiting').classList.remove('hidden');
-                ReceiveExport.preloadClientZip();
-                ReceiveExport.preloadScribe();
-            }
+            await HostConnect.renderInvite(document.getElementById('qr-container'), url, { i18n, logger });
+            document.getElementById('status-waiting').classList.remove('hidden');
+            ReceiveExport.preloadClientZip();
+            ReceiveExport.preloadScribe();
         }
 
         /** Update the status indicator based on WebRTC connection state changes */
@@ -500,21 +423,10 @@
         // Timestamp recorded when the connection is established, used for filenames
         let connectionTimestamp = '';
 
-        // Retry a sendMessage on backoff if the underlying channel reports
-        // not-yet-open. The legitimate "data channel just became open" gap
-        // is sub-second on a healthy connection; longer means a real
-        // failure that the caller should surface.
-        async function sendMessageWithRetry(message, label) {
-            const delaysMs = [0, 50, 150, 300, 600, 1200];
-            for (const d of delaysMs) {
-                if (d > 0) await new Promise(r => setTimeout(r, d));
-                if (rtc.sendMessage(message)) {
-                    if (d > 0) logger.info(`Sent ${label} after ${d}ms retry`);
-                    return true;
-                }
-            }
-            logger.error(`Failed to send ${label} after retries - peer will not advance`);
-            return false;
+        // Retry a sendMessage on backoff while the channel is not open yet
+        // (shared with sender-connect.js, see HostConnect.sendWithRetry).
+        function sendMessageWithRetry(message, label) {
+            return HostConnect.sendWithRetry(rtc, message, label, logger);
         }
 
         async function onConnected() {
@@ -825,38 +737,20 @@
                 newPairing();
                 rtc = Transport.createForReceiver();
                 await rtc.init();
-                rtc.onConnected = onConnected;
-                rtc.onDisconnected = onDisconnected;
-                rtc.onMessage = onMessage;
-                rtc.onStateChange = onStateChange;
-                rtc.onConnectionTypeDetected = PeerUI.onConnectionTypeDetected;
-                rtc.onReconnecting = onReconnecting;
-                rtc.onReconnected = onReconnected;
+                wireRtc();
 
                 // Reuse the same roomId/secrets so the displayed QR stays valid.
-                rtc.roomId = keepRoomId;
-                rtc.roomSecret = keepHostSecret;
-                senderSecret = keepSenderSecret;
-                await rtc.createOfferAndStore();
+                senderSecret = await HostConnect.publishOffer(rtc, {
+                    roomId: keepRoomId, hostSecret: keepHostSecret, joinerSecret: keepSenderSecret,
+                });
 
                 // Acquire wake lock while waiting for sender to reconnect
                 wakeLockMgr.desired = true;
                 await wakeLockMgr.acquire();
 
-                rtc.waitForAnswer().catch(e => {
-                    logger.error('Failed waiting for answer: ' + e.message);
-                    if (e && e.name === 'RoomGoneError') {
-                        // Same-room reconnect raced the 10-min server TTL —
-                        // the QR is no longer valid. Shred and rotate.
-                        startNewPairing();
-                        return;
-                    }
-                    const statusWaiting = document.getElementById('status-waiting');
-                    if (statusWaiting) {
-                        statusWaiting.textContent = i18n.t('receive.expired');
-                        statusWaiting.className = 'status status-error';
-                    }
-                });
+                // A RoomGoneError here means the same-room reconnect raced
+                // the 10-min server TTL: shred and rotate (awaitSender).
+                awaitSender();
             } catch (e) {
                 logger.error('Reconnect failed: ' + e.message);
                 if (statusEl) {
@@ -907,33 +801,14 @@
                 newPairing();
                 rtc = Transport.createForReceiver();
                 await rtc.init();
-                rtc.onConnected = onConnected;
-                rtc.onDisconnected = onDisconnected;
-                rtc.onMessage = onMessage;
-                rtc.onStateChange = onStateChange;
-                rtc.onConnectionTypeDetected = PeerUI.onConnectionTypeDetected;
-                rtc.onReconnecting = onReconnecting;
-                rtc.onReconnected = onReconnected;
-
-                const roomInfo = await rtc.createRoom();
-                senderSecret = roomInfo.secret;
-                await rtc.createOfferAndStore();
+                wireRtc();
+                senderSecret = await HostConnect.publishOffer(rtc, null);
                 await generateQRCode();
 
                 wakeLockMgr.desired = true;
                 await wakeLockMgr.acquire();
 
-                rtc.waitForAnswer().catch(e => {
-                    logger.error('Failed waiting for answer: ' + e.message);
-                    if (e && e.name === 'RoomGoneError') {
-                        startNewPairing();
-                        return;
-                    }
-                    if (statusWaiting) {
-                        statusWaiting.textContent = i18n.t('receive.expired');
-                        statusWaiting.className = 'status status-error';
-                    }
-                });
+                awaitSender();
             } catch (e) {
                 logger.error('New pairing failed: ' + e.message);
                 if (statusWaiting) {

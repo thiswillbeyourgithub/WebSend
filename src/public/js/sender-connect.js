@@ -475,17 +475,10 @@
 
     // ============ Sending helpers ============
 
-    async function sendMessageWithRetry(message, label) {
-        const delaysMs = [0, 50, 150, 300, 600, 1200];
-        for (const d of delaysMs) {
-            if (d > 0) await new Promise(r => setTimeout(r, d));
-            if (rtc.sendMessage(message)) {
-                if (d > 0) _logger.info(`Sent ${label} after ${d}ms retry`);
-                return true;
-            }
-        }
-        _logger.error(`Failed to send ${label} after retries - peer will not advance`);
-        return false;
+    // Shared with receive.html (js/host-connect.js): retries while the
+    // data channel is not open yet.
+    function sendMessageWithRetry(message, label) {
+        return window.HostConnect.sendWithRetry(rtc, message, label, _logger);
     }
 
     // ============ Cleanup ============

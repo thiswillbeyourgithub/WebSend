@@ -18,7 +18,7 @@ import { JSDOM } from 'jsdom';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const jsDir = path.resolve(__dirname, '../../public/js');
-const sources = ['noble-ml-kem1024.js', 'crypto.js', 'protocol.js', 'pairing.js', 'sender-connect.js']
+const sources = ['noble-ml-kem1024.js', 'crypto.js', 'protocol.js', 'pairing.js', 'host-connect.js', 'sender-connect.js']
     .map((f) => readFileSync(path.join(jsDir, f), 'utf8'));
 
 // Pairings arm a 30 s key-confirm timer; reset every pairing created by a
