@@ -645,7 +645,12 @@
             return;
         }
 
+        // The fallback re-send bakes the current pixels (B&W included) into
+        // the receiver's new baseline, so a saved pre-BW undo blob no longer
+        // matches that baseline and must be dropped (same semantics as a
+        // crop rebase in sender-gallery.js).
         photo.transforms = [];
+        photo.preBWBlob = null;
         photo.sendStatus = 'queuing';
 
         window.SenderSend.push({ blob: photo.blob, photoId: photo.id, replaceHash: msg.oldHash });

@@ -332,19 +332,21 @@
         }
     }
 
-    function _invalidateBWUndo(photo) {
-        // A non-BW transform breaks the undo chain: the saved pre-BW blob no
-        // longer matches the current pixel state, so a subsequent BW press
-        // must apply fresh rather than restore.
-        photo.preBWBlob = null;
-        document.getElementById('gallery-bw-btn').classList.remove('active');
-    }
-
     async function galleryRotateCW() {
         if (galleryEditIndex >= 0 && galleryEditIndex < galleryPhotos.length) {
             const photo = galleryPhotos[galleryEditIndex];
             photo.transforms.push({ op: 'rotateCW' });
-            _invalidateBWUndo(photo);
+            // Keep the B&W undo baseline in sync instead of dropping it: a
+            // 90-degree rotate is an exact pixel permutation, so it commutes
+            // with the pointwise binarization and rotating the saved pre-BW
+            // blob keeps "cancel B&W" restoring the right pixels. Dropping
+            // it here while the pixels stayed B&W made the next B&W press
+            // capture an already-B&W baseline, after which the toggle could
+            // never un-B&W the photo again.
+            if (photo.preBWBlob) {
+                photo.preBWBlob = window.ImageTransforms.toBlob(
+                    await window.ImageTransforms.rotateImage(photo.preBWBlob, { degrees: 90 }));
+            }
         }
         await applyGalleryTransform(blob => window.ImageTransforms.rotateImage(blob, { degrees: 90 }));
     }
@@ -353,7 +355,12 @@
         if (galleryEditIndex >= 0 && galleryEditIndex < galleryPhotos.length) {
             const photo = galleryPhotos[galleryEditIndex];
             photo.transforms.push({ op: 'flipH' });
-            _invalidateBWUndo(photo);
+            // Same baseline sync as galleryRotateCW (a flip is also an exact
+            // pixel permutation and commutes with binarization).
+            if (photo.preBWBlob) {
+                photo.preBWBlob = window.ImageTransforms.toBlob(
+                    await window.ImageTransforms.flipImage(photo.preBWBlob, { axis: 'h' }));
+            }
         }
         await applyGalleryTransform(blob => window.ImageTransforms.flipImage(blob, { axis: 'h' }));
     }
@@ -362,13 +369,16 @@
         if (galleryEditIndex < 0 || galleryEditIndex >= galleryPhotos.length) return;
         const photo = galleryPhotos[galleryEditIndex];
 
-        // Toggle off: restore the pre-BW blob and pop the trailing bw op
+        // Toggle off: restore the pre-BW blob and drop the bw op
         if (photo.preBWBlob) {
             const restored = photo.preBWBlob;
             photo.preBWBlob = null;
-            if (photo.transforms.length > 0 && photo.transforms[photo.transforms.length - 1].op === 'bw') {
-                photo.transforms.pop();
-            }
+            // Remove the most recent bw op wherever it sits in the list: a
+            // rotate/flip applied after B&W leaves the bw op mid-list, and
+            // only popping a trailing bw would let the receiver replay B&W
+            // again on the next transform-image.
+            const bwIdx = photo.transforms.map(t => t.op).lastIndexOf('bw');
+            if (bwIdx !== -1) photo.transforms.splice(bwIdx, 1);
             if (photo.thumbUrl) URL.revokeObjectURL(photo.thumbUrl);
             photo.blob = restored;
             photo.thumbUrl = URL.createObjectURL(restored);
@@ -410,41 +420,50 @@
      * Unlike rotate/flip/bw (which the receiver replays from its baseline), a
      * crop is baked into the bytes the receiver gets: it only ever holds the
      * cropped pixels, so a re-crop from the full image cannot be expressed as a
-     * replay op. We therefore flatten any post-crop rotate/flip/bw into the new
-     * bytes, reset the replay list, and re-send the whole image via
-     * replace-image. originalBlob is left untouched so undo-to-full keeps
-     * working across repeated re-crops.
+     * replay op. We therefore flatten any post-crop rotate/flip into the new
+     * bytes and re-send the whole image via replace-image. B&W ops are NOT
+     * baked: binarization is destructive, so baking it would make "cancel
+     * B&W" impossible after a crop. They stay in the replay list, the
+     * receiver gets the baked non-BW bytes as its new baseline, and
+     * sender-send's markGalleryPhotoSent replays the kept bw ops on top once
+     * the re-send completes. originalBlob is left untouched so undo-to-full
+     * keeps working across repeated re-crops.
      */
     async function applyCropResult(editIdx, { blob, corners }) {
         if (editIdx < 0 || editIdx >= galleryPhotos.length) return;
         const photo = galleryPhotos[editIdx];
 
-        // Bake any rotate/flip/bw applied since the last crop into the cropped
-        // bytes so the displayed/sent image keeps them.
-        let finalBlob = blob;
-        if (photo.transforms.length > 0) {
-            finalBlob = window.ImageTransforms.toBlob(
-                await window.ImageTransforms.applyOps(blob, photo.transforms));
-        }
+        // Bake the non-BW ops into the cropped bytes; keep the bw ops as
+        // replay ops on top of the baked baseline (see docstring above).
+        const bwOps = photo.transforms.filter(t => t.op === 'bw');
+        const bakeOps = photo.transforms.filter(t => t.op !== 'bw');
+        const bakedBlob = window.ImageTransforms.toBlob(
+            await window.ImageTransforms.applyOps(blob, bakeOps));
+        const finalBlob = bwOps.length > 0
+            ? window.ImageTransforms.toBlob(await window.ImageTransforms.applyOps(bakedBlob, bwOps))
+            : bakedBlob;
 
         if (photo.thumbUrl) URL.revokeObjectURL(photo.thumbUrl);
         photo.blob = finalBlob;
         photo.cropCorners = corners;   // remember handle positions for next re-crop
-        photo.transforms = [];         // crop is baked into the new baseline bytes
+        photo.transforms = bwOps;      // only B&W survives the rebase, as replay ops
+        // Undo baseline for a still-active B&W: the baked non-BW bytes.
+        photo.preBWBlob = bwOps.length > 0 ? bakedBlob : null;
         photo.thumbUrl = URL.createObjectURL(finalBlob);
-        _invalidateBWUndo(photo);
         // originalBlob (pristine full) intentionally NOT changed → undo stays possible.
 
         if (photo.sentHash) {
             // The receiver only has the previous cropped baseline; re-send the
             // new bytes in place rather than a (now invalid) transform-replay.
+            // The baked (non-BW) bytes become the receiver's new baseline; any
+            // kept bw ops are replayed on top when the send completes.
             _logger.info(`Re-sending cropped image (replacing ${photo.sentHash.substring(0, 8)}...)`);
-            window.SenderSend.push({ blob: finalBlob, photoId: photo.id, replaceHash: photo.sentHash });
+            window.SenderSend.push({ blob: bakedBlob, photoId: photo.id, replaceHash: photo.sentHash });
             window.SenderSend.drain();
         } else {
             // Not sent yet: update the queued bytes so the first send carries
             // the crop (no-op if it already left the queue).
-            window.SenderSend.updateQueuedBlob(photo.id, finalBlob);
+            window.SenderSend.updateQueuedBlob(photo.id, bakedBlob);
         }
 
         openGalleryEdit(editIdx);

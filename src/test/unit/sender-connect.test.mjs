@@ -273,6 +273,7 @@ test('handleTransformNack caps per-photo re-sends (anti-pin)', async () => {
         sentHash: 'a'.repeat(64),
         sendStatus: 'sent',
         transforms: [],
+        preBWBlob: new ctx.win.Blob([new Uint8Array([4, 5, 6])], { type: 'image/jpeg' }),
     };
     ctx.win.Gallery.photos = () => [photo];
 
@@ -294,6 +295,9 @@ test('handleTransformNack caps per-photo re-sends (anti-pin)', async () => {
 
     assert.equal(pushCount, 2,
         `expected at most 2 re-queues, got ${pushCount}`);
+    assert.equal(photo.preBWBlob, null,
+        'the nack fallback re-send bakes the current pixels as the new baseline,'
+        + ' so the pre-BW undo blob must be dropped');
     assert.ok(
         ctx.logs.error.some(m => /refusing to re-send.*more than/i.test(m)),
         `error log should mention the cap, got: ${JSON.stringify(ctx.logs.error)}`
