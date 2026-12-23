@@ -172,7 +172,11 @@ WebSend/
         │   ├── collections.js # Receive page "collections" (one per sender batch,
         │   │               #   shown as a Document N section). Owns the collections
         │   │               #   array, activeCollectionId, and DOM rendering / drag-
-        │   │               #   and-drop wiring. Cross-page state injected via
+        │   │               #   and-drop wiring. New sections APPEND at the bottom
+        │   │               #   (Document 1 stays on top) so visual order = arrival
+        │   │               #   order = export order; image badges renumber
+        │   │               #   top-to-bottom (#1 first) on every move/reorder.
+        │   │               #   Cross-page state injected via
         │   │               #   Collections.attach({...}). discardIfEmpty(id) drops a
         │   │               #   collection that never received an image, called on
         │   │               #   batch-end so a sender batch that failed before any

@@ -70,11 +70,15 @@
     }
 
     function updateBadgeNumbers() {
+        // Badges follow the visual top-to-bottom order, which is also the
+        // export order (getSelectedImageIndices walks the DOM). With
+        // collections appended in creation order and images appended in
+        // arrival order inside each, that equals the arrival number in the
+        // normal flow, matching the sender's photo order.
         const items = mainContainerEl.querySelectorAll('.received-image-item');
-        const total = items.length;
         items.forEach((item, domIdx) => {
             const badge = item.querySelector('.image-badge');
-            if (badge) badge.textContent = `#${total - domIdx}`;
+            if (badge) badge.textContent = `#${domIdx + 1}`;
         });
     }
 
@@ -397,7 +401,11 @@
         imagesGrid.style.gap = '15px';
 
         section.append(headerDiv, imagesGrid);
-        mainContainerEl.prepend(section);
+        // New documents go at the BOTTOM: Document 1 stays at the top and
+        // each new batch appends below the previous ones, so the visual
+        // order matches the arrival order (and the export order). The
+        // container is a flex column, so DOM order is the visual order.
+        mainContainerEl.appendChild(section);
 
         // Make collection header a drop target for inter-collection drag
         const header = section.querySelector('.collection-header');
