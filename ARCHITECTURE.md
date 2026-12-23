@@ -402,9 +402,12 @@ WebSend/
         │   │               #   plain PDF (via pdf-builder.js), OCR PDF (scribe.js
         │   │               #   with cached/fallback paths), and the per-card
         │   │               #   PDF→images / PDF→OCR actions (scribe PDF renderer). Owns the
-        │   │               #   export modal wiring and the preloaded client-zip
-        │   │               #   and scribe handles; bridges scribePreloaded to
-        │   │               #   bg-ocr.js. Exposes window.ReceiveExport
+        │   │               #   export modal wiring (including the editable download
+        │   │               #   filename field: prefilled with the default, tracks
+        │   │               #   format/OCR changes while untouched, keeps a typed
+        │   │               #   base and only adopts the new extension) and the
+        │   │               #   preloaded client-zip and scribe handles; bridges
+        │   │               #   scribePreloaded to bg-ocr.js. Exposes window.ReceiveExport
         │   ├── bg-ocr.js   # Background OCR queue for the receive page. Walks
         │   │               #   receivedImages one at a time, downscales to <=2000px,
         │   │               #   runs scribe.js OCR, caches the page data on the image

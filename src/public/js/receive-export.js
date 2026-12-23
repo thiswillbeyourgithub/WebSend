@@ -32,6 +32,7 @@
     let clientZipPreloaded = null;       // Promise<{downloadZip}> or null
     let scribePreloaded = null;          // Promise<ScribeHandle|null> or null
     let ocrExportInFlight = false;       // re-entry guard for generateOcrPdf
+    let lastDefaultFilename = '';        // last default shown in the modal's filename field
 
     // -- Wired-in deps (set by attach) --
     let receivedImages = null;
@@ -96,12 +97,25 @@
 
     function openExportModal() {
         exportCollectionId = null;
-        document.getElementById('export-modal').classList.remove('hidden');
+        showExportModal();
     }
 
     function openExportModalForCollection(collectionId) {
         exportCollectionId = collectionId;
+        showExportModal();
+    }
+
+    /**
+     * Show the modal with the filename field reset to the current default,
+     * so each export starts from a clean, visible suggestion.
+     */
+    function showExportModal() {
         document.getElementById('export-modal').classList.remove('hidden');
+        const input = document.getElementById('export-filename');
+        if (input) {
+            input.value = defaultExportFilename();
+            lastDefaultFilename = input.value;
+        }
     }
 
     function closeExportModal() {
@@ -127,11 +141,13 @@
 
     async function handleExportConfirm() {
         const format = getSelectedFormat();
+        // Read the (possibly edited) filename while the modal is still open.
+        const filename = currentExportFilename();
         closeExportModal();
         if (format === 'pdf') {
-            await generatePdf();
+            await generatePdf(filename);
         } else if (format === 'zip') {
-            await generateZip();
+            await generateZip(filename);
         }
     }
 
@@ -144,11 +160,16 @@
                 document.querySelectorAll('.export-seg-btn').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
                 updateExportOptions();
+                refreshExportFilename();
             });
         });
 
         document.querySelectorAll('.export-toggle-btn').forEach(btn => {
-            btn.addEventListener('click', () => btn.classList.toggle('active'));
+            btn.addEventListener('click', () => {
+                btn.classList.toggle('active');
+                // Only the OCR toggle changes the suggested filename.
+                if (btn.id === 'export-ocr') refreshExportFilename();
+            });
         });
 
         document.getElementById('export-modal').addEventListener('click', (e) => {
@@ -255,6 +276,73 @@
             : `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`;
     }
 
+    /**
+     * The default export filename for the current format/options, e.g.
+     * `websend_2026-12-23.pdf`, `document_1_2026-12-23.zip` or
+     * `websend_ocr_2026-12-23.pdf`. This is what the modal's filename
+     * field suggests.
+     */
+    function defaultExportFilename() {
+        const prefix = getExportPrefix();
+        const date = formatDateForFilename();
+        if (getSelectedFormat() === 'zip') return `${prefix}_${date}.zip`;
+        if (isToggleActive('export-ocr')) return `${prefix}_ocr_${date}.pdf`;
+        return `${prefix}_${date}.pdf`;
+    }
+
+    /**
+     * Clean a user-typed export filename: no path separators or control
+     * chars (defense in depth on the download attribute), no leading dots
+     * (hidden-file weirdness), single spaces, bounded length. Falls back to
+     * `fallback` when nothing usable remains.
+     */
+    function sanitizeExportFilename(name, fallback) {
+        const cleaned = String(name == null ? '' : name)
+            .replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .replace(/^\.+/, '')
+            .slice(0, 120)
+            .trim();
+        return cleaned || fallback;
+    }
+
+    /** Force `name`'s extension to `def`'s ('.zip' / '.pdf'), keeping the base. */
+    function withExtension(name, def) {
+        const ext = def.slice(def.lastIndexOf('.'));
+        return name.replace(/\.[a-z0-9]{1,8}$/i, '') + ext;
+    }
+
+    /**
+     * Refresh the modal's filename field after a format/OCR change. An
+     * untouched field (still showing the previous default) tracks the new
+     * default exactly, infix included; a customized name keeps its base and
+     * only adopts the new extension, so the downloaded file always matches
+     * its real format.
+     */
+    function refreshExportFilename() {
+        const input = document.getElementById('export-filename');
+        if (!input) return;
+        const def = defaultExportFilename();
+        if (!input.value.trim() || input.value === lastDefaultFilename) {
+            input.value = def;
+        } else {
+            input.value = withExtension(sanitizeExportFilename(input.value, def), def);
+        }
+        lastDefaultFilename = def;
+    }
+
+    /**
+     * The filename to use for the pending export: the field's content,
+     * sanitized, with the extension forced to the actual format. Read
+     * before the modal closes.
+     */
+    function currentExportFilename() {
+        const def = defaultExportFilename();
+        const input = document.getElementById('export-filename');
+        return withExtension(sanitizeExportFilename(input ? input.value : '', def), def);
+    }
+
     // Keeps a near-silent oscillator running so the browser doesn't
     // throttle this tab during long-running OCR. Owns its own ctx + osc
     // so failure paths don't leak audio nodes.
@@ -287,7 +375,7 @@
      * If B&W is checked, images are Otsu-binarized and exported as PNGs.
      * Otherwise, original image data is used with original filenames/MIME types.
      */
-    async function generateZip() {
+    async function generateZip(filename) {
         logger.info('Generating ZIP...');
         const btn = document.getElementById('export-btn');
         btn.disabled = true;
@@ -323,7 +411,7 @@
             const url = URL.createObjectURL(zipBlob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${getExportPrefix()}_${formatDateForFilename()}.zip`;
+            a.download = filename || `${getExportPrefix()}_${formatDateForFilename()}.zip`;
             a.click();
             URL.revokeObjectURL(url);
 
@@ -341,12 +429,12 @@
      * PDF generator - uses hand-crafted builder for plain PDF,
      * or scribe.js for OCR (searchable PDF with invisible text layer).
      */
-    async function generatePdf() {
+    async function generatePdf(filename) {
         const ocr = isToggleActive('export-ocr');
         if (ocr) {
-            await generateOcrPdf();
+            await generateOcrPdf(filename);
         } else {
-            await generatePlainPdf();
+            await generatePlainPdf(filename);
         }
     }
 
@@ -354,7 +442,7 @@
      * Minimal PDF generator - hand-crafted, no dependencies.
      * PDF is a text-based format; JPEG images embed directly with DCTDecode.
      */
-    async function generatePlainPdf() {
+    async function generatePlainPdf(filename) {
         logger.info('Generating PDF...');
         const btn = document.getElementById('export-btn');
         btn.disabled = true;
@@ -376,7 +464,7 @@
 
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${getExportPrefix()}_${formatDateForFilename()}.pdf`;
+            a.download = filename || `${getExportPrefix()}_${formatDateForFilename()}.pdf`;
             a.click();
             URL.revokeObjectURL(url);
 
@@ -535,7 +623,7 @@
         return scribe;
     }
 
-    async function generateOcrPdf() {
+    async function generateOcrPdf(filename) {
         if (ocrExportInFlight) {
             logger.warn('OCR PDF export already in progress — ignoring duplicate trigger');
             window.showToast(i18n.t('receive.ocrAlreadyRunning'), { type: 'warn' });
@@ -634,7 +722,7 @@
             const url = URL.createObjectURL(pdfBlob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${getExportPrefix()}_ocr_${formatDateForFilename()}.pdf`;
+            a.download = filename || `${getExportPrefix()}_ocr_${formatDateForFilename()}.pdf`;
             a.click();
             URL.revokeObjectURL(url);
 
@@ -858,5 +946,8 @@
         exportPdfAsOcr,
         claimScribePreloaded,
         MAX_PDF_RENDER_PAGES,  // see comment above the constant
+        // Pure filename helpers, exposed for unit tests.
+        sanitizeExportFilename,
+        withExtension,
     };
 })();

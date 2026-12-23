@@ -1744,6 +1744,30 @@ footer {
     border-left: 2px solid rgb(var(--accent-rgb) / 0.3);
 }
 
+/* Editable download name in the export modal */
+.export-filename-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 15px;
+}
+
+.export-filename-row label {
+    font-size: 0.85rem;
+    color: var(--muted);
+}
+
+.export-filename-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    font-size: 0.9rem;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--fg);
+}
+
 .export-modal-buttons {
     display: flex;
     gap: 10px;
