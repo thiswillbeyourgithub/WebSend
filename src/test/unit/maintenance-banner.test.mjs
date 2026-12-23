@@ -4,7 +4,7 @@
  * The banner warns that a DEV instance was recently restarted and may be
  * temporarily broken. On an instance that has been up for a long time that
  * warning is stale noise, so updateDevBadge() only makes the banner visible
- * when config.serverStartedAt is younger than 5 days. The DEV badge itself is
+ * when config.serverStartedAt is younger than 1 hour. The DEV badge itself is
  * unaffected and must still show in either case.
  */
 import { test } from 'node:test';
@@ -18,7 +18,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const modulePath = path.resolve(__dirname, '../../public/js/sidebar.js');
 const moduleSource = readFileSync(modulePath, 'utf8');
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
 /**
  * Load sidebar.js into a JSDOM window holding only the banner + badge nodes
@@ -41,22 +41,22 @@ function updateWith(win, startedAt) {
     return win.document.getElementById('maintenance-banner');
 }
 
-test('banner is shown for a restart younger than 5 days', () => {
+test('banner is shown for a restart younger than 1 hour', () => {
     const win = loadSidebar();
-    const banner = updateWith(win, Date.now() - 4 * DAY_MS);
+    const banner = updateWith(win, Date.now() - 30 * 60 * 1000);
     assert.ok(banner.classList.contains('visible'), 'recent restart should show the banner');
 });
 
-test('banner is hidden for a restart older than 5 days', () => {
+test('banner is hidden for a restart older than 1 hour', () => {
     const win = loadSidebar();
-    const banner = updateWith(win, Date.now() - 6 * DAY_MS);
+    const banner = updateWith(win, Date.now() - 2 * HOUR_MS);
     assert.ok(!banner.classList.contains('visible'), 'stale restart should not show the banner');
     assert.equal(banner.textContent, '', 'stale restart should not even fill the banner text');
 });
 
 test('DEV badge still activates when the banner is suppressed', () => {
     const win = loadSidebar();
-    updateWith(win, Date.now() - 30 * DAY_MS);
+    updateWith(win, Date.now() - 30 * HOUR_MS);
     const badge = win.document.getElementById('sidebar-dev-badge');
     assert.ok(badge.classList.contains('dev-active'), 'the DEV badge is independent of the banner');
 });

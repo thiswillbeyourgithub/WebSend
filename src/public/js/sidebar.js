@@ -206,7 +206,7 @@ function initSidebar() {
  * it is only useful right after a restart; on a DEV instance that has been up
  * for a long time it is stale noise and gets suppressed.
  */
-const MAINTENANCE_BANNER_MAX_AGE_MS = 5 * 24 * 60 * 60 * 1000; // 5 days
+const MAINTENANCE_BANNER_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 
 /**
  * Turn a server start timestamp (epoch ms, from /api/config.serverStartedAt)
