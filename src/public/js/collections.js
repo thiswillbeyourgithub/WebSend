@@ -162,8 +162,12 @@
                     moveImageToNewCollection(imageIndex);
                 }
             });
-            mainContainerEl.appendChild(zone);
         }
+        // Re-append on every show, not just at creation: collections created
+        // since the last drag (new batches, or the document created by a
+        // previous drop) were appended after the zone node, and the zone
+        // must stay the LAST element, below every document.
+        mainContainerEl.appendChild(zone);
         zone.style.display = 'flex';
     }
 
@@ -173,7 +177,15 @@
     }
 
     function moveImageToNewCollection(imageIndex) {
+        // createNew() switches the active collection to the new one (batch
+        // handlers and getActive() rely on that), but a drag-and-drop
+        // reorganization must not steal the active slot: photos still
+        // arriving in the ongoing batch would otherwise land in the
+        // just-created document instead of the collection they belong to.
+        // Restore the previous active collection right after creating.
+        const previousActiveId = activeCollectionId;
         const newColId = createNew();
+        activeCollectionId = previousActiveId;
         moveImage(imageIndex, newColId);
     }
 
