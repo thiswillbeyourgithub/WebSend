@@ -166,3 +166,36 @@ test('auto-start: once per page, never over a pairing, always with ?tour=1', () 
     assert.ok(replay.started, '?tour=1 replays it even when seen');
     assert.equal(replay.url, 'https://websend.test/?x=2', '?tour=1 is dropped from the URL');
 });
+
+test('an invite arrival suppresses auto-tours for the rest of the tab session', () => {
+    // The invite page itself sets the suppression flag at parse time.
+    for (const [page, url] of [['send', 'https://websend.test/send/ROOM1234'], ['receive', 'https://websend.test/receive/ROOM1234']]) {
+        const w = pageDom(page, url);
+        w.Tour = { start: () => { throw new Error('must not auto-start on an invite'); } };
+        w.eval(js('tour-steps.js'));
+        assert.equal(w.sessionStorage.getItem('websend.tourSuppress'), '1', `${url} sets the flag`);
+        w.WebSendTour.maybeAutoStart();
+    }
+    // Later same-tab navigations (Back link to /, then Send again): the flag
+    // travels with the tab's sessionStorage, so no page auto-starts a tour.
+    for (const [page, url] of [['index', 'https://websend.test/'], ['send', 'https://websend.test/send.html'], ['receive', 'https://websend.test/receive.html']]) {
+        const w = pageDom(page, url);
+        w.sessionStorage.setItem('websend.tourSuppress', '1');
+        const started = [];
+        w.Tour = { start: (steps) => started.push(steps) };
+        w.eval(js('tour-steps.js'));
+        w.WebSendTour.maybeAutoStart();
+        assert.equal(started.length, 0, `${page}: no auto-tour after an invite arrival`);
+        assert.equal(w.localStorage.getItem('websend.tourSeen.' + page), null, `${page}: not even marked seen`);
+    }
+});
+
+test('?tour=1 still forces a replay despite invite suppression', () => {
+    const w = pageDom('index', 'https://websend.test/?tour=1');
+    w.sessionStorage.setItem('websend.tourSuppress', '1');
+    const started = [];
+    w.Tour = { start: (steps) => started.push(steps) };
+    w.eval(js('tour-steps.js'));
+    w.WebSendTour.maybeAutoStart();
+    assert.equal(started.length, 1, 'an explicit ?tour=1 wins over the suppression');
+});

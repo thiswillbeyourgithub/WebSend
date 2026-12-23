@@ -553,8 +553,12 @@ WebSend/
         │   ├── tour-steps.js # WebSend tours per page (landing, send scan screen, receive QR
         │   │               #   screen) as window.WebSendTour. Auto-starts once per page
         │   │               #   (localStorage websend.tourSeen.<page>), never on invite links
-        │   │               #   (/send/ROOM) or once the page left its first screen; ?tour=1
-        │   │               #   forces it. Replayed from the sidebar and the About modal.
+        │   │               #   (/send/ROOM, /receive/ROOM) or once the page left its first
+        │   │               #   screen; an invite arrival also suppresses auto-tours for the
+        │   │               #   rest of the tab session (sessionStorage websend.tourSuppress)
+        │   │               #   so the tutorial cannot pop up mid-session on a page reached
+        │   │               #   afterwards (Back link from the camera view). ?tour=1 forces
+        │   │               #   it. Replayed from the sidebar and the About modal.
         │   │               #   Emits tour-start / tour-end umami events
         │   ├── track.js   # Guarded umami events: window.trackEvent(name, data) is a no-op
         │   │               #   unless the server injected the tracker. Delegated click

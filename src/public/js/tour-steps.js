@@ -72,10 +72,21 @@
     // camera) serves receive.html in join mode: page stays null there on
     // purpose, since the receive tour points at the QR this mode hides.
     const path = location.pathname;
-    const isInvite = path.startsWith('/send/');
-    const page = isInvite ? 'send'
+    const isInvite = path.startsWith('/send/') || path.startsWith('/receive/');
+    const page = path.startsWith('/send/') ? 'send'
         : ({ '/': 'index', '/index.html': 'index', '/send.html': 'send', '/receive.html': 'receive' })[path] || null;
     const SEEN_KEY = 'websend.tourSeen.' + page;
+
+    // Arriving on an invite link means the user is mid-pairing, not
+    // discovering the app. Suppress auto-tours for the rest of the tab
+    // session (sessionStorage survives same-tab navigations) so the
+    // tutorial cannot pop up on a page they reach afterwards, e.g. the
+    // Back link from the camera view to / and then Send again. Manual
+    // replay (sidebar, About, ?tour=1) is unaffected.
+    const SUPPRESS_KEY = 'websend.tourSuppress';
+    if (isInvite) {
+        try { sessionStorage.setItem(SUPPRESS_KEY, '1'); } catch (_) { /* private mode */ }
+    }
 
     function start() {
         if (!page || !window.Tour) return;
@@ -98,6 +109,9 @@
             history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
             return start();
         }
+        // An invite arrival earlier in this tab session suppresses auto-tours
+        // (set at parse time above); ?tour=1 above still forces a replay.
+        try { if (sessionStorage.getItem(SUPPRESS_KEY)) return; } catch (_) { /* private mode */ }
         let seen = '1';
         try { seen = localStorage.getItem(SEEN_KEY); } catch (_) { /* private mode: never auto-run */ }
         if (seen || !ALIVE[page]()) return;
