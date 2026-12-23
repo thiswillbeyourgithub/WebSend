@@ -152,7 +152,11 @@ WebSend/
         │                   #   swaps the subtitle to send.host.noCamera.
         │                   #   Scrubs the invite fragment (#SECRET:K) from the address bar
         │                   #   as soon as it is parsed (screen / share / bookmark hygiene;
-        │                   #   it cannot erase the history entry, see Security §4)
+        │                   #   it cannot erase the history entry, see Security §4).
+        │                   #   showStep() hides the page header (#page-back-link,
+        │                   #   #page-title) while step-camera is open: the capture
+        │                   #   viewer is immersive and the step has its own Back/Done
+        │                   #   buttons
         ├── manifest.json   # PWA manifest (installable as app on mobile)
         ├── service-worker.js # PWA service worker: network-first with cache fallback
         │                   #   for static assets; API calls bypass the cache. Because

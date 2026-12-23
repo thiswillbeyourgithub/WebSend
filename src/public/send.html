@@ -35,9 +35,9 @@
     </div>
 
     <div class="container">
-        <a href="/" class="back-link" data-i18n="nav.back">&larr; Back</a>
+        <a href="/" class="back-link" id="page-back-link" data-i18n="nav.back">&larr; Back</a>
 
-        <h1 data-i18n="send.title">Send Photos</h1>
+        <h1 id="page-title" data-i18n="send.title">Send Photos</h1>
 
         <!-- Step 1: Scan QR Code or enter room ID -->
         <div id="step-scan">
@@ -387,6 +387,10 @@
         const stepCamera = document.getElementById('step-camera');
         const stepPreview = document.getElementById('step-preview');
         const stepSent = document.getElementById('step-sent');
+        // Page header (outside the step divs, so always visible unless hidden
+        // explicitly): hidden while the capture viewer is open, see showStep.
+        const pageBackLink = document.getElementById('page-back-link');
+        const pageTitle = document.getElementById('page-title');
 
         /**
          * Show a specific step div and hide all others.
@@ -398,6 +402,13 @@
                 s.classList.add('hidden');
             });
             step.classList.remove('hidden');
+            // The capture viewer is immersive: hide the page header (back
+            // link + title) while it is open so they don't steal vertical
+            // space above the camera preview. The step carries its own
+            // Back and Done buttons, so nothing becomes unreachable.
+            const cameraOpen = step === stepCamera;
+            pageBackLink.classList.toggle('hidden', cameraOpen);
+            pageTitle.classList.toggle('hidden', cameraOpen);
         }
 
         async function init() {
