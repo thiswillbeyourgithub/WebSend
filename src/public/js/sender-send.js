@@ -121,6 +121,33 @@
         return true;
     }
 
+    /**
+     * Record a completed send on the gallery photo and converge the receiver
+     * when the photo was edited while its send was still queued or in flight.
+     *
+     * Rotate/flip/B&W applied before sentHash exists only live in
+     * photo.transforms: the queue keeps the as-captured bytes and no
+     * transform-image was sent (applyGalleryTransform only sends when
+     * sentHash is set). Once the send completes, the receiver holds those
+     * as-sent bytes under localHash, so replaying the pending ops against
+     * that hash brings it to the sender's current pixels. Without this the
+     * two sides stay diverged and a later "undo" sends an empty transform
+     * list that visibly changes nothing on the receiver.
+     */
+    function markGalleryPhotoSent(gPhoto, localHash) {
+        gPhoto.sentHash = localHash;
+        gPhoto.sendStatus = 'sent';
+        if (gPhoto.transforms && gPhoto.transforms.length > 0) {
+            const sent = _getRtc().sendMessage(
+                window.Protocol.build.transformImage(localHash, gPhoto.transforms));
+            if (sent === false) {
+                _logger.warn(`transform convergence for ${localHash.substring(0, 8)}... did not go out (channel closed)`);
+            } else {
+                _logger.info(`Converged receiver with ${gPhoto.transforms.length} pending transform op(s) for ${localHash.substring(0, 8)}...`);
+            }
+        }
+    }
+
     /** Reset all queue state. Called on cleanup / new pairing. */
     function clear() {
         queue.length = 0;
@@ -252,10 +279,7 @@
                 successCount++;
                 if (item.photoId != null) {
                     const gPhoto = _getGalleryPhotos().find(p => p.id === item.photoId);
-                    if (gPhoto) {
-                        gPhoto.sentHash = localHash;
-                        gPhoto.sendStatus = 'sent';
-                    }
+                    if (gPhoto) markGalleryPhotoSent(gPhoto, localHash);
                 }
                 _logger.success('Queued photo sent and verified by receiver');
                 window.trackEvent?.('photo-sent');
@@ -467,10 +491,7 @@
             queue.shift();
             if (item.photoId != null) {
                 const gPhoto = _getGalleryPhotos().find(p => p.id === item.photoId);
-                if (gPhoto) {
-                    gPhoto.sentHash = localHash;
-                    gPhoto.sendStatus = 'sent';
-                }
+                if (gPhoto) markGalleryPhotoSent(gPhoto, localHash);
             }
             _logger.success('Resumed photo sent and verified by receiver');
             window.trackEvent?.('photo-sent');

@@ -18,7 +18,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const modulePath = path.resolve(__dirname, '../../public/js/sender-send.js');
 const moduleSource = readFileSync(modulePath, 'utf8');
 
-function loadIntoJsdom({ verified }) {
+function loadIntoJsdom({ verified, galleryPhotos = [] }) {
     const dom = new JSDOM(
         '<!doctype html><html><body>' +
         '<div id="queue-banner" class="hidden"></div>' +
@@ -70,6 +70,7 @@ function loadIntoJsdom({ verified }) {
             fileResumeAckV2: (nextSeq, salt) => (salt === undefined
                 ? { type: 'file-resume-ack', nextSeq }
                 : { type: 'file-resume-ack', nextSeq, salt }),
+            transformImage: (oldHash, transforms) => ({ type: 'transform-image', oldHash, transforms }),
         },
     };
     win.formatRate = () => '0 kB/s';
@@ -98,7 +99,7 @@ function loadIntoJsdom({ verified }) {
             success: (m) => logs.success.push(m),
         },
         showToast: (m) => toasts.push(m),
-        getGalleryPhotos: () => [],
+        getGalleryPhotos: () => galleryPhotos,
     };
 
     // Load module into the jsdom realm
@@ -374,4 +375,34 @@ test('updateQueuedBlob is a no-op once the photo has left the queue', async () =
     assert.equal(win.SenderSend.size(), 0);
     assert.equal(win.SenderSend.updateQueuedBlob(3, makeBlob(win)), false,
         'nothing to update after the item was sent');
+});
+
+test('send completion converges the receiver when the gallery photo was edited while queued', async () => {
+    // Rotate/flip/B&W applied before sentHash exists only live in
+    // photo.transforms (no transform-image was sent). When the send
+    // completes, the receiver holds the as-sent bytes under the new hash,
+    // so the pending ops must be replayed against that hash or the two
+    // sides stay diverged and a later "undo" visibly changes nothing.
+    const photo = { id: 7, sentHash: null, sendStatus: 'queuing', transforms: [{ op: 'bw' }, { op: 'rotateCW' }] };
+    const { win, sentMessages } = loadIntoJsdom({ verified: true, galleryPhotos: [photo] });
+    win.SenderSend.push({ blob: makeBlob(win), photoId: 7 });
+    await win.SenderSend.drain();
+
+    assert.equal(photo.sendStatus, 'sent');
+    assert.equal(photo.sentHash, 'deadbeef', 'fake SegmentSender finishHash');
+    const conv = sentMessages.find(m => m.type === 'transform-image');
+    assert.ok(conv, 'a transform-image convergence message must go out at send completion');
+    assert.equal(conv.oldHash, 'deadbeef', 'convergence targets the hash the receiver just acked');
+    assert.deepEqual(conv.transforms, [{ op: 'bw' }, { op: 'rotateCW' }]);
+});
+
+test('send completion sends no transform-image when the photo has no pending transforms', async () => {
+    const photo = { id: 8, sentHash: null, sendStatus: 'queuing', transforms: [] };
+    const { win, sentMessages } = loadIntoJsdom({ verified: true, galleryPhotos: [photo] });
+    win.SenderSend.push({ blob: makeBlob(win), photoId: 8 });
+    await win.SenderSend.drain();
+
+    assert.equal(photo.sendStatus, 'sent');
+    assert.equal(sentMessages.filter(m => m.type === 'transform-image').length, 0,
+        'an untouched photo needs no convergence message');
 });
