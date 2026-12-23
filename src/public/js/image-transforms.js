@@ -10,22 +10,45 @@
  */
 (function () {
 /**
- * Apply Otsu's method to binarize an ImageData in place.
- * Converts to grayscale, finds optimal threshold, then sets each pixel
- * to pure black or white via a soft sigmoid transition.
+ * Apply Otsu's method to binarize an ImageData in place, with a coarse
+ * adaptive correction for shadows. Converts to grayscale, finds the global
+ * Otsu threshold, then lowers the threshold locally in chunks whose average
+ * gray sits well below it: such a chunk is probably shadow, vignetting or
+ * dark surround that the global threshold would turn into a solid black
+ * blob. Lowering (never raising) the local threshold whitens smooth shadow
+ * gradients while text, darker than its neighborhood, still binarizes black.
+ * Each pixel is thresholded against a bilinear interpolation of the chunk
+ * thresholds (taken at chunk centers) so neighboring chunks blend without
+ * visible seams, via a soft sigmoid transition.
  * @param {ImageData} imageData - Canvas ImageData (modified in place)
  */
 function applyOtsu(imageData) {
     const data = imageData.data;
     const len = data.length / 4;
+    const width = imageData.width;
+    const height = imageData.height;
 
-    // Build grayscale histogram (256 bins)
+    // Pass 1: grayscale histogram (256 bins) + per-chunk gray sums.
     const histogram = new Uint32Array(256);
+    const GRID = 4; // 4x4 = 16 coarse chunks
+    const chunkSums = new Float64Array(GRID * GRID);
+    const chunkCounts = new Uint32Array(GRID * GRID);
+    const chunkW = width / GRID;
+    const chunkH = height / GRID;
     for (let i = 0; i < len; i++) {
         const idx = i * 4;
         // Standard luminance weights (ITU-R BT.601)
         const gray = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
         histogram[gray]++;
+        const x = i % width;
+        const y = (i - x) / width;
+        let cx = Math.floor(x / chunkW);
+        let cy = Math.floor(y / chunkH);
+        if (cx > GRID - 1) cx = GRID - 1;
+        if (cy > GRID - 1) cy = GRID - 1;
+        const c = cy * GRID + cx;
+        chunkSums[c] += gray;
+        chunkCounts[c]++;
     }
 
     // Otsu's method: find threshold that maximizes inter-class variance
@@ -53,17 +76,64 @@ function applyOtsu(imageData) {
         }
     }
 
-    // Soft sigmoid transition: pixels far from threshold become pure black/white;
+    // Per-chunk local threshold. A chunk whose mean gray sits well below the
+    // global threshold is likely shadow or dark surround, not content: lower
+    // its threshold to SHADOW_MARGIN below its own mean. Capped at the global
+    // threshold so normal (bright) chunks keep the exact global behavior, and
+    // floored at 0 so a uniformly near-black chunk (dark table around the
+    // page) whitens out instead of staying a black blob. Accepted trade-off:
+    // a uniformly dark photo may wash out; this is a document scanner.
+    const SHADOW_MARGIN = 24;
+    const chunkT = new Float64Array(GRID * GRID);
+    for (let c = 0; c < GRID * GRID; c++) {
+        if (chunkCounts[c] === 0) { chunkT[c] = bestThreshold; continue; }
+        const mean = chunkSums[c] / chunkCounts[c];
+        chunkT[c] = Math.max(0, Math.min(bestThreshold, mean - SHADOW_MARGIN));
+    }
+
+    // Precompute per-column interpolation indices/weights (x is row-invariant).
+    // Pixel (x, y) maps to fractional chunk-center coordinates
+    // fx = (x + 0.5) / chunkW - 0.5 (chunk c's center sits at fx = c).
+    const x0Arr = new Int32Array(width);
+    const txArr = new Float64Array(width);
+    for (let x = 0; x < width; x++) {
+        const fx = (x + 0.5) / chunkW - 0.5;
+        let x0 = Math.floor(fx);
+        let tx = fx - x0;
+        if (x0 < 0) { x0 = 0; tx = 0; } else if (x0 > GRID - 2) { x0 = GRID - 2; tx = 1; }
+        x0Arr[x] = x0;
+        txArr[x] = tx;
+    }
+
+    // Pass 2: soft sigmoid against the bilinearly interpolated threshold
+    // field. Pixels far from their local threshold become pure black/white;
     // those near it get intermediate values for smoother lettering.
-    const sharpness = 0.15; // lower = softer (range ~0.05–0.5)
-    for (let i = 0; i < len; i++) {
-        const idx = i * 4;
-        const gray = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
-        const val = Math.round(255 / (1 + Math.exp(-sharpness * (gray - bestThreshold))));
-        data[idx] = val;
-        data[idx + 1] = val;
-        data[idx + 2] = val;
-        // Alpha channel left unchanged
+    const sharpness = 0.15; // lower = softer (range ~0.05-0.5)
+    let i = 0;
+    for (let y = 0; y < height; y++) {
+        const fy = (y + 0.5) / chunkH - 0.5;
+        let y0 = Math.floor(fy);
+        let ty = fy - y0;
+        if (y0 < 0) { y0 = 0; ty = 0; } else if (y0 > GRID - 2) { y0 = GRID - 2; ty = 1; }
+        const y1 = y0 + 1;
+        const row0 = y0 * GRID;
+        const row1 = y1 * GRID;
+        for (let x = 0; x < width; x++, i++) {
+            const idx = i * 4;
+            const gray = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+            const x0 = x0Arr[x];
+            const tx = txArr[x];
+            const t00 = chunkT[row0 + x0], t01 = chunkT[row0 + x0 + 1];
+            const t10 = chunkT[row1 + x0], t11 = chunkT[row1 + x0 + 1];
+            const top = t00 + (t01 - t00) * tx;
+            const bottom = t10 + (t11 - t10) * tx;
+            const threshold = top + (bottom - top) * ty;
+            const val = Math.round(255 / (1 + Math.exp(-sharpness * (gray - threshold))));
+            data[idx] = val;
+            data[idx + 1] = val;
+            data[idx + 2] = val;
+            // Alpha channel left unchanged
+        }
     }
 }
 
@@ -302,7 +372,8 @@ async function flipImage(input, opts) {
 }
 
 /**
- * Apply Otsu B&W binarization, output PNG (lossless after thresholding).
+ * Apply Otsu B&W binarization (with the adaptive shadow correction of
+ * applyOtsu), output PNG (lossless after thresholding).
  */
 async function binarize(input) {
     const bitmap = await _loadBitmap(input);

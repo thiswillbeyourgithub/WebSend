@@ -75,6 +75,113 @@ test('applyOtsu: modifies in place (returns undefined)', () => {
     assert.equal(result, undefined);
 });
 
+// ---- applyOtsu adaptive shadow correction ----
+// Helpers at module scope (a helper inside a test callback is not visible
+// to other tests). All synthetic images are 40x40 so the 4x4 chunk grid
+// (10 px chunks) aligns exactly with the drawn regions.
+
+function fillRect(img, x0, y0, x1, y1, gray) {
+    for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+            const i = (y * img.width + x) * 4;
+            img.data[i] = gray; img.data[i + 1] = gray; img.data[i + 2] = gray; img.data[i + 3] = 255;
+        }
+    }
+}
+
+function setPixel(img, x, y, gray) {
+    fillRect(img, x, y, x + 1, y + 1, gray);
+}
+
+function regionMean(img, x0, y0, x1, y1) {
+    let sum = 0, n = 0;
+    for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+            sum += img.data[(y * img.width + x) * 4];
+            n++;
+        }
+    }
+    return sum / n;
+}
+
+function countDark(img) {
+    let n = 0;
+    for (let i = 0; i < img.data.length; i += 4) if (img.data[i] < 128) n++;
+    return n;
+}
+
+test('applyOtsu: dark surround around a white page whitens out, text stays black', () => {
+    // 40x40: 10 px dark border ring (gray 40, exactly one chunk thick),
+    // 20x20 white page (235) with a few text pixels (20).
+    const img = makeImageData(40, 40);
+    fillRect(img, 0, 0, 40, 40, 235);
+    fillRect(img, 0, 0, 40, 10, 40);   // top border
+    fillRect(img, 0, 30, 40, 40, 40);  // bottom border
+    fillRect(img, 0, 0, 10, 40, 40);   // left border
+    fillRect(img, 30, 0, 40, 40, 40);  // right border
+    const textPixels = [[15, 15], [25, 15], [15, 25], [24, 24]];
+    for (const [x, y] of textPixels) setPixel(img, x, y, 20);
+
+    applyOtsu(img);
+
+    // The dark surround must not stay a solid black ring: each border chunk
+    // averages 40, far below the global threshold, so its local threshold
+    // drops and the ring whitens out.
+    assert.ok(regionMean(img, 0, 0, 10, 10) > 200,
+        `top-left corner should whiten out, got mean ${regionMean(img, 0, 0, 10, 10)}`);
+    assert.ok(regionMean(img, 15, 0, 25, 10) > 200,
+        `top border should whiten out, got mean ${regionMean(img, 15, 0, 25, 10)}`);
+    // Text on the page still binarizes black, paper stays white.
+    for (const [x, y] of textPixels) {
+        assert.ok(img.data[(y * 40 + x) * 4] < 128, `text pixel (${x},${y}) should stay black`);
+    }
+    assert.ok(regionMean(img, 12, 12, 28, 28) > 127, 'page interior should stay white');
+});
+
+test('applyOtsu: shadowed quarter of a page tones down, text stays black', () => {
+    // 40x40 white page (235) whose bottom-right quarter (20x20, chunks
+    // (2,2)..(3,3)) sits in shadow (gray 70); text pixels (30) top-left.
+    const img = makeImageData(40, 40);
+    fillRect(img, 0, 0, 40, 40, 235);
+    fillRect(img, 20, 20, 40, 40, 70);
+    const textPixels = [[5, 5], [15, 8], [8, 15]];
+    for (const [x, y] of textPixels) setPixel(img, x, y, 30);
+
+    applyOtsu(img);
+
+    // The shadow must be toned down (light), not boosted to solid black.
+    const shadowMean = regionMean(img, 24, 24, 36, 36);
+    assert.ok(shadowMean > 200, `shadow quarter should tone down, got mean ${shadowMean}`);
+    for (const [x, y] of textPixels) {
+        assert.ok(img.data[(y * 40 + x) * 4] < 128, `text pixel (${x},${y}) should stay black`);
+    }
+});
+
+test('applyOtsu: plain document (paper + text, no shadow) keeps global behavior', () => {
+    // No dark region: every chunk mean stays well above the global
+    // threshold, so the local thresholds must equal the global one and the
+    // output must match plain global Otsu: exactly the text pixels black.
+    // The mid-gray pixels mimic anti-aliased lettering edges; without them
+    // Otsu would place the threshold exactly on the single-value text mode
+    // and render those pixels mid-gray (128) instead of black.
+    const img = makeImageData(40, 40);
+    fillRect(img, 0, 0, 40, 40, 235);
+    const textPixels = [[5, 5], [15, 8], [8, 15], [25, 25], [35, 35], [12, 30]];
+    for (const [x, y] of textPixels) setPixel(img, x, y, 30);
+    const midPixels = [[6, 5], [16, 8], [9, 15], [26, 25], [36, 35], [13, 30],
+                       [7, 6], [17, 9], [10, 16], [27, 26]];
+    for (const [x, y] of midPixels) setPixel(img, x, y, 120);
+
+    applyOtsu(img);
+
+    assert.equal(countDark(img), textPixels.length,
+        'only the text pixels should binarize black on a clean document');
+    for (const [x, y] of textPixels) {
+        assert.ok(img.data[(y * 40 + x) * 4] < 128, `text pixel (${x},${y}) should stay black`);
+    }
+    assert.ok(regionMean(img, 0, 0, 40, 40) > 200, 'paper should stay white');
+});
+
 // ---- distance ----
 
 test('distance: zero for same point', () => {
