@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
-    "canvas": "^3.2.3",
+    "canvas": "^3.2.5",
     "jsdom": "^31.0.1"
   }
 }
